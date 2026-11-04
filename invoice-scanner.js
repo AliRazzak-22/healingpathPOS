@@ -105,12 +105,13 @@ Output must start with { and end with } and nothing else.`;
      ولا تُحاسب الشركة لو كُتبت خطأً داخل حقل الاسم */
   const BRACKET_RE = /\([^)]*\)|\[[^\]]*\]/g;
   const STRENGTH_RE = /\d+(?:[.,]\d+)?\s*(?:mg|mcg|ug|gram|grams|g|ml|iu|ui|units?|kiu|%)+(?:\s*\/\s*\d+\s*(?:ml|dose|doses|tab|s)?)?%?/gi;
-  const FORMTXT_RE = /\b(?:tablets?|tabs?|capsules?|caps?|ampoules?|ampuls?|amps?|vials?|syrups?|suspensions?|susp|drops?|cream|ointment|oint|gel|suppositories?|supp|sachets?|sprays?|inhalers?|patches?|infusions?|solution|sln|inj)\b/gi;
+  const FORMTXT_RE = /\b(?:tablets?|tabs?|capsules?|caps?|ampoules?|ampuls?|amps?|vials?|syrups?|suspensions?|susp|drops?|cream|ointment|oint|gel|suppositories?|supp|sachets?|sprays?|inhalers?|patches?|infusions?|solution|sln|soln|inj|injection|rotacap|mdi|odt|films?|pessaries?|inserts?|kit)\b/gi;
   const FORM_SYNS = { tab: 'tab', tabs: 'tab', tablet: 'tab', cap: 'cap', caps: 'cap', capsule: 'cap', gum: 'gum',
     amp: 'amp', ampul: 'amp', ampoule: 'amp', vial: 'vial', syrup: 'syrup', sirup: 'syrup', syp: 'syrup',
     susp: 'susp', suspension: 'susp', drops: 'drops', drop: 'drops', cream: 'cream', oint: 'oint', ointment: 'oint',
     gel: 'gel', supp: 'supp', suppository: 'supp', sachet: 'sachet', spray: 'spray', inhaler: 'inhaler',
-    patch: 'patch', infusion: 'infusion', solution: 'solution', sln: 'solution', inj: 'solution' };
+    patch: 'patch', infusion: 'infusion', solution: 'solution', sln: 'solution', soln: 'solution', inj: 'solution',
+    injection: 'solution', rotacap: 'rotacap', mdi: 'mdi', odt: 'odt', film: 'film', pessary: 'pessary', kit: 'kit' };
   /* ★ شركة كُتبت داخل حقل الاسم: تُنقل إلى حقل الشركة فلا تُفقد المطابقة (ولا تُمسح من الاسم المعروض) */
   function liftCompanyFromName(brand, company) {
     const cs = new Set(norm(company).split(' ').filter(w => w.length >= 4));
@@ -130,58 +131,371 @@ Output must start with { and end with } and nothing else.`;
     return { v: parseFloat(m[1].replace(',', '.')), u: (m[2] === 'ui' ? 'iu' : m[2] === 'ug' ? 'mcg' : m[2]) };
   }
 
-  /* ★ المطابقة على مرحلتين كما طلبت: (١) الاسم التجاري وحده يجلب كل المرشحين — كل جرعات الغلوكوفاج تدخل معاً،
-     (٢) الشركة/الجرعة/الشكل تحسم أيها المقصود. الجرعة المختلفة ترفض، وغيابها من الطرفين لا يرفض */
-  function matchList(name, company, dose, form) {
-    const core = brandCore(name);
-    if (!core) return [];
-    const bare = brandCore(liftCompanyFromName(name, company)) || core;   /* الاسم بعد تنحية الشركة */
-    const dp = doseParts([dose, name].join(' '));
-    const ck = formKey(form);
-    const rows = [];
-    state.products.filter(p => !p.deleted).forEach(p => {
-      const c = brandCore(p.brandName);
-      if (!c) return;
-      let ns = (c === core || c === bare) ? 60 : 0;
-      if (!ns) {
-        const a = c.split(' ')[0], b = core.split(' ')[0];
-        if (a.length >= 3 && b.length >= 3) {
-          if (a === b || c.startsWith(core) || core.startsWith(c)) ns = 45;
-          else if (c.includes(core) || core.includes(c)) ns = 34;
-          else { const t = _tokScore(b, a, true); if (t >= 30) ns = 26; }
-        }
-      }
-      if (!ns) return;
-      const pd = doseParts(p.dose || ''), pk = formKey(p.form);
-      const cb = companyBonus(p, company);
-      const marks = { name: ns, company: cb >= 10, dose: (!dp.v || !pd.v) ? null : dp.v === pd.v,
-        form: (!ck || !pk) ? null : ck === pk };
-      rows.push({ p, marks, score: ns + cb
-        + (marks.dose === true ? 34 : marks.dose === false ? -60 : 0)
-        + (marks.form === true ? 14 : marks.form === false ? -25 : 0) });
+  /* ★ المطابقة بذكاء كامل: (١) الاسم التجاري وحده يجلب كل المرشحين — كل جرعات الغلوكوفاج تدخل معاً،
+     (٢) الاسم العلمي + الشركة + الجرعة + الشكل + سعر المذخر تحسم أيها المقصود،
+     (٣) لا يُقال «جديد» إلا بعد استنفاد الاسم العلمي واللاتيني داخل الأقواس والخطأ الإملائي — فيكون غير موجود فعلاً */
+  /* ★ قرينة السعر: مقاربته لسعر المذخر المسجَّل قرينة قوية، والبون الشاسع يعني أن المرشح خطأ */
+  /* ★ قرينة السعر: ورقة المذخر تسعّر القطعة غالباً والمخزن يسعّر العلبة — فلا مقارنة إلا بالأرخص
+     احتمالاً (سعر الوحدة الصغرى) وإلا غُلِّطت أصناف التعبئة الثنائية بصحيحها */
+  function priceBonus(p, price) {
+    const pr = +price || 0;
+    const top = +p.purchasePriceTop || 0;
+    if (!(pr > 0) || !(top > 0)) return 0;
+    let base = top;
+    try { if (typeof baseFactor === 'function') base = Math.min(top, top / Math.max(1, baseFactor(p))); } catch (_) {}
+    let best = -8;
+    [top, base].forEach(B => {
+      const r = pr / B;
+      const v = r >= 0.85 && r <= 1.75 ? 16 : r >= 0.55 && r <= 2.8 ? 6 : -8;
+      if (v > best) best = v;
     });
-    rows.sort((a, b) => b.score - a.score || a.p.brandName.length - b.p.brandName.length);
-    return rows.slice(0, 8);
+    return best;
   }
-  /* القرار: لا اختيار إلا بحجّة — تعادل بين جرعتين يعني «سؤالك»، لا تخمين */
-  function bestMatch(name, company, dose, form) {
-    const ls = matchList(name, company, dose, form);
-    if (!ls.length) return null;
-    if (ls.length === 1) return ls[0].score >= 26 ? ls[0].p : null;
-    const t = ls[0], n = ls[1];
-    if (t.marks.dose === true && (t.marks.company || t.marks.form === true)) return t.p;
-    if (t.marks.name >= 60 && t.score - n.score >= 25) return t.p;
-    if (t.score - n.score >= 40) return t.p;
+  /* ★ الاسم العلمي يقود إلى الصنف ولو اختلف البراند: «Metformin» ← Glucophage 500mg */
+  function sciBonus(p, sci) {
+    const q = norm(sci);
+    if (!q) return 0;
+    const a = norm(p.scientificName), b = brandCore(p.brandName);
+    if (a && (a === q || a.includes(q) || q.includes(a))) return 30;
+    const qs = q.split(' ')[0] || '', as = a ? a.split(' ')[0] : '';
+    if (qs.length >= 4 && as.length >= 4) { const t = _tokScore(qs, as, true); if (t >= 45) return 22; }
+    if (b && (b === q || b.includes(q) || q.includes(b))) return 14;
+    return 0;
+  }
+  /* ★ اسم الفاتورة قد يكون لاتينياً والصنف مسجَّل بالعربي: نبحث اللاتيني في الاسم العلمي وفي الأقواس */
+  function nameSciBonus(p, name) {
+    const c = brandCore(name);
+    if (!c) return 0;
+    const cands = [norm(p.scientificName), latinOf(p.scientificName), latinOf(p.brandName)].filter(Boolean);
+    let best = 0;
+    cands.forEach(a => {
+      let v = 0;
+      if (a === c || a.includes(c) || c.includes(a)) v = 34;
+      else { const t = _tokScore(c.split(' ')[0] || '', a.split(' ')[0] || '', true);
+        v = t >= 60 ? 30 : t >= 45 ? 22 : t >= 25 ? 12 : 0; }
+      if (v > best) best = v;
+    });
+    return best;
+  }
+  /* ═══ بصمة الصنف ═══
+     المخزن الحقيقي لا يملأ «الحرعة» ولا الشركة: التفاصيل كلها مكتوبة داخل الاسم التجاري —
+     «AMOXILLIN-500MG» و«ASPIRIN 100MG BAYER» و«Betaloc ZOK 50mg Tab» و«Atacand Plus 16/12.5mg Tab».
+     لذا يُفكَّك الاسم نفسه: جرعاته، أشكاله، مُتميِّزاته (XR/SR/PLUS)، حجم علبته، وكلمات شركته. */
+  const MASS = { mg: 1, mcg: 0.001, g: 1000 };
+  const unitNorm = u => ({ ui: 'iu', ug: 'mcg', 'µg': 'mcg', unit: 'iu', units: 'iu' }[String(u || '').toLowerCase()] || String(u || '').toLowerCase());
+  const DOSE_TAIL = /\d+(?:[.,]\d+)?\s*(?:mg|mcg|ug|µg|iu|ui|units?|g|gram|grams|ml|%)(?:\s*\/\s*\d+(?:[.,]\d+)?\s*(?:ml|dose|doses|tab|s)?(?:\s*(?:mg|mcg|g|iu|%))?)?/gi;
+  /* كل الجرعات من أي نص: «16/12.5mg» جرعتان، «100mg/5ml» جرعة + حجم مُخفِّف */
+  function doseList(txt) {
+    const re = /(\d+(?:[.,]\d+)?)\s*(?:\/\s*(\d+(?:[.,]\d+)?)\s*)?(mg|mcg|ug|µg|iu|ui|units?|g|gram|grams|ml|%)/gi, out = [];
+    let m;
+    /* الجرعة الواحدة قد تُقرأ مرتين: «500mg» في حقل الحرعة و«Panadol 500mg Tab» في الاسم —
+       وحدهما جرعة واحدة. بلا هذا التطبيع يظن المحرّك أن المسجَّل مركّب الجرعتين فيرفض السطر. */
+    const push = (v, u) => {
+      if (!(v > 0)) return;
+      const d = { v, u }, k = MASS[u] ? 'm' + massOf(d) : u + ':' + v;
+      if (!out.some(o => (MASS[o.u] ? 'm' + massOf(o) : o.u + ':' + o.v) === k)) out.push(d);
+    };
+    while ((m = re.exec(String(txt || '')))) {
+      const u = unitNorm(m[3]);
+      push(parseFloat(m[1].replace(',', '.')), u);
+      if (m[2]) push(parseFloat(m[2].replace(',', '.')), u);
+    }
+    return out;
+  }
+  const massOf = d => d.v * (MASS[d.u] || 0);
+  const isMassish = d => !!MASS[d.u] || d.u === 'iu';
+  const NUM_TOK = /^\d+(?:[.,]\d+)?$/;
+  function doseEq(a, b) {
+    if (!a || !b) return false;
+    if (!a.u || !b.u) return Math.abs(a.v - b.v) < 1e-9;                       /* رقم بلا وحدة: الرقم وحده يحكم */
+    if (MASS[a.u] && MASS[b.u]) return Math.abs(massOf(a) - massOf(b)) < 1e-9; /* 0.5g = 500mg */
+    return a.u === b.u && Math.abs(a.v - b.v) < 1e-9;                          /* ml مع ml، ٪ مع ٪، IU مع IU */
+  }
+  const sameDose = (X, Y) => X.some(a => Y.some(b => doseEq(a, b)));
+  /* الحجم المطبوع على العلبة: 100ml / 500ml / 30g — هو الفاصل بين نورمل سلاين 100 و500 */
+  const volList = txt => doseList(txt).filter(d => d.u === 'ml').map(d => d.v);
+  const pctList = txt => doseList(txt).filter(d => d.u === '%').map(d => d.v);
+  /* المُتميِّزات التي تُنتج صنفاً آخر باسمٍ شبه نفسه: XR غير SR غير PLUS غير العادي */
+  const MOD_MAP = { xr: 'xr', sx: 'xr', sr: 'sr', cr: 'sr', er: 'sr', retard: 'sr', zok: 'sr', cont: 'sr',
+    plus: 'plus', forte: 'forte', fort: 'forte', extra: 'extra', max: 'max', intense: 'intense', pro: 'pro',
+    odt: 'odt', mdi: 'mdi', depot: 'depot', long: 'long', ultra: 'ultra', duo: 'duo', combo: 'combo', comp: 'combo' };
+  function modSet(txt) {
+    const o = new Set();
+    String(txt || '').replace(DOSE_TAIL, ' ').toLowerCase()
+      .split(/[^a-z0-9\u0600-\u06FF]+/).forEach(w => { if (MOD_MAP[w]) o.add(MOD_MAP[w]); });
+    return o;
+  }
+  function formSet(txt) {
+    const o = new Set();
+    String(txt || '').toLowerCase().split(/[^a-z0-9\u0600-\u06FF]+/)
+      .forEach(w => { if (FORM_SYNS[w]) o.add(FORM_SYNS[w]); });
+    return o;
+  }
+  /* كلمات الشركة داخل الاسم: من حقل الشركة ومن قائمة الشركات المسجّلة — فلا تُحسب فرقاً في الاسم */
+  function companyWords() {
+    const o = new Set();
+    const add = s => {
+      norm(s).split(' ').forEach(w => { if (w.length >= 4) o.add(w); });
+      latinOf(s).split(' ').forEach(w => { if (w.length >= 4) o.add(w); });
+    };
+    (state.settings.companies || []).forEach(c => c && add(c.name));
+    return o;
+  }
+  const profCache = new WeakMap();
+  function sigOf(p) {
+    return [p.brandName, p.company, p.dose, p.form, p.scientificName, (state.settings.companies || []).length].join('\u0001');
+  }
+  /* الأرقام المجرّدة في الاسم («LISNOP-5»، «GLUCOPHAGE 500 XR») قرينة جرعة لا قرينة اسم */
+  function coreParts(core, doses) {
+    const toks = String(core || '').split(' ').filter(Boolean);
+    const nameT = new Set(toks.filter(w => !NUM_TOK.test(w)));
+    const nums = new Set(toks.filter(w => NUM_TOK.test(w)).map(w => parseFloat(w.replace(',', '.'))));
+    doses.forEach(d => { if (isMassish(d)) nums.add(d.v); });
+    return { nameT, nums };
+  }
+  /* بصمة جاهزة لكل صنف مسجَّل (مخزَّنة على نفس كائن الصنف ولا تُعاد ما لم تتغير بياناته) */
+  function profOf(p) {
+    const sig = sigOf(p);
+    let v = profCache.get(p);
+    if (v && v.sig === sig) return v;
+    const cw = companyWords();
+    const coreFull = brandCore(p.brandName);
+    const kept = coreFull.split(' ').filter(w => w && !cw.has(w)).join(' ').trim();
+    const raw = [String(p.dose || ''), String(p.brandName || '')].join(' ');
+    const doses = doseList(raw);
+    v = { sig, p, core: kept || coreFull, doses, nameT: null, nums: null,
+      forms: formSet([String(p.form || ''), String(p.brandName || '')].join(' ')),
+      mods: modSet(raw),
+      vols: new Set(volList(raw)), pcts: new Set(pctList(raw)),
+      sci: norm(p.scientificName) };
+    const parts = coreParts(kept || coreFull, doses);
+    v.nameT = parts.nameT; v.nums = parts.nums;
+    profCache.set(p, v);
+    return v;
+  }
+  /* بصمة السطر المقروء — نفس البنية، فيقارَن المقروء بالمسجَّل بميزانٍ واحد */
+  function scanProf(name, company, dose, form, sci) {
+    const bare = liftCompanyFromName(String(name || ''), String(company || ''));
+    const coreFull = brandCore(name);
+    const kept = brandCore(bare) || coreFull;
+    const cw = companyWords();
+    const core = kept.split(' ').filter(w => w && !cw.has(w)).join(' ').trim() || coreFull;
+    const txt = [String(name || ''), String(dose || ''), String(form || '')].join(' ');
+    const doses = doseList([String(name || ''), String(dose || '')].join(' '));
+    const forms = new Set([...formSet(txt), ...(formKey(form) ? [formKey(form)] : [])]);
+    const mods = modSet(txt);
+    const parts = coreParts(core, doses);
+    return { name, company, sci, core, nameT: parts.nameT, nums: parts.nums,
+      doses, forms, mods, vols: new Set(volList(txt)), pcts: new Set(pctList(txt)) };
+  }
+  /* (١) الاسم التجاري: كم من كلمات المقروء موجودة في المسجَّل — والزيادة على المسجَّل لا تُفقد المطابقة */
+  const scriptOf = t => /[a-z]/.test(t) ? 'l' : /[\u0600-\u06FF]/.test(t) ? 'a' : 'n';
+  const tokSim = (a, b) => { const L = Math.max(a.length, b.length); return L ? 1 - _lev(a, b, L) / L : 0; };
+  function namePts(sp, vp) {
+    const A = sp.nameT, B = vp.nameT;
+    if (!A.size || !B.size) return 0;
+    let inter = 0; A.forEach(t => { if (B.has(t)) inter++; });
+    const cover = inter / A.size, extra = B.size - inter;
+    let ns = 0;
+    if (vp.core === sp.core) ns = 70;
+    else if (cover === 1) ns = extra ? 54 : 70;
+    else if (cover >= 0.5) ns = 40;
+    else if (inter > 0) ns = 24;
+    /* الخطأ الإملائي: مقياس تشابه مُطهَّر بطول الحروف، ولا يُقارَن عربي بلاتينّي (لا شيء يعني كل شيء) */
+    if (ns < 54) {
+      let best = 0, min = 0;
+      A.forEach(x => B.forEach(y => {
+        const s1 = scriptOf(x), s2 = scriptOf(y);
+        if (s1 !== s2 || s1 === 'n') return;
+        const t = Math.max(tokSim(x, y),
+          x.length >= 4 && y.startsWith(x) ? .86 : 0,
+          y.length >= 5 && x.startsWith(y) ? .84 : 0);
+        if (t > best) { best = t; min = Math.min(x.length, y.length); }
+      }));
+      if (best >= .82 && min >= 6) ns = Math.max(ns, 54);
+      else if (best >= .70 && min >= 5) ns = Math.max(ns, 40);
+      else if (best >= .55 && min >= 4) ns = Math.max(ns, 24);
+    }
+    /* الزيادة في اسم المخزن (شركة/شكل) مغفورة، والزيادة في اسم الفاتورة قرينة على صنف أدقّ */
+    if (ns >= 40 && extra >= 2) ns -= 8;
+    return ns;
+  }
+  /* (٢) المُتميِّزات: «Glucophage XR 1000» ليس «Glucophage 1000» — الفرق صنف كامل في المخزن */
+  function modPts(sp, vp, ns) {
+    let hit = 0, miss = 0;
+    sp.mods.forEach(m => { if (vp.mods.has(m)) hit++; else miss++; });
+    let extra = 0;
+    vp.mods.forEach(m => { if (!sp.mods.has(m)) extra++; });
+    return { hit, miss, extra, v: hit * 12 - (miss ? 34 : 0) - (extra && ns < 70 ? 12 : 0) };
+  }
+  /* (٣) الجرعة: وحدة-بوحدة عند توفّر الوحدات، وبالأرقام المجرّدة عندما يكتب المخزن «500 XR» بلا ملغ.
+     الصنف المُركَّب (جرعتان في سطر واحد مثل «أتاكاند بلص 16/12.5») لا يُقارَن بسطر جرعة واحدة،
+     إلا إذا كُتبت المُتميِّزة نفسها في الورقة («Atacand Plus 16») — وإلا فالجواب صنف آخر. */
+  function doseMark(sp, vp, md) {
+    const su = sp.doses.filter(isMassish), vu = vp.doses.filter(isMassish);
+    if (su.length && vu.length) {
+      if (vu.length > su.length && !(md && md.hit && !md.miss)) return false;
+      return sameDose(su, vu);
+    }
+    if (sp.nums.size && vp.nums.size) { let hit = false; sp.nums.forEach(v => { if (vp.nums.has(v)) hit = true; }); return hit; }
     return null;
   }
-  /* ★ ربط حيّ لكل سطر: يحفظ المرشحين والعلامات (✓شركة ✓جرعة ✓شكل) ليراها المستخدم قبل الاستيراد */
+  function matchList(name, company, dose, form, sci, price) {
+    const sp = scanProf(name, company, dose, form, sci);
+    if (!sp.core && !sp.doses.length && !norm(sci)) return [];
+    const rows = [];
+    state.products.filter(p => !p.deleted).forEach(p => {
+      const vp = profOf(p);
+      const ns = namePts(sp, vp);
+      const sb = sciBonus(p, sci), nb = nameSciBonus(p, name);
+      if (!ns && !sb && !nb) return;
+      const md = modPts(sp, vp, ns);
+      const dm = doseMark(sp, vp, md);
+      const fm = (sp.forms.size && vp.forms.size) ? [...sp.forms].some(f => vp.forms.has(f)) : null;
+      const cb = companyBonus(p, company), pb = priceBonus(p, price);
+      const volSame = !sp.vols.size || !vp.vols.size ? null : !!([...sp.vols].some(v => vp.vols.has(v)));
+      const marks = { name: Math.max(ns, sb >= 22 ? 32 : 0, nb >= 30 ? 36 : 0), company: cb >= 10,
+        sci: (sb >= 22 || nb >= 30), dose: dm, form: fm, mod: md.miss ? false : (md.hit ? true : null),
+        modExtra: !!md.extra, vol: volSame,
+        /* الورقة لم تكتب حرعة ولا رقماً البتة: فلا يُطلب دليل حرعة، ويحكم الاسم وحده */
+        noLineDose: !sp.doses.length && !sp.nums.size };
+      rows.push({ p, marks, score: ns + Math.round(sb * 0.7) + Math.round(nb * 0.7) + cb + pb + md.v
+        + (dm === true ? 38 : dm === false ? -70 : 0)
+        + (fm === true ? 14 : fm === false ? -20 : 0)
+        + (volSame === false ? -26 : 0) });
+    });
+    rows.sort((a, b) => b.score - a.score || a.p.brandName.length - b.p.brandName.length);
+    /* الصفوف المرفوضة جرعةً تبقى في قائمة «اختر» إن كان اسمها مطابقاً — فلا يُنشأ بديل مكرّر وهو موجود */
+    return rows.filter(r => r.score > 0 || r.marks.name >= 40).slice(0, 8);
+  }
+  /* القرار: لا اختيار إلا بحجّة — تعادل بلا قرينة حاسمة يعني «سؤالك»، لا تخمين ولا حذف */
+  function bestMatch(name, company, dose, form, sci, price) {
+    const ls = matchList(name, company, dose, form, sci, price);
+    if (!ls.length) return null;
+    const t = ls[0], n = ls[1];
+    /* الجرعة ناقضة، أو المُتميِّز المكتوب في الورقة غير موجود في المسجَّل = هذا ليس صنفاً، بل سؤال.
+       أما زيادة مُتميِّز في اسم المخزن وحدها («Betaloc» مقابل «Betaloc ZOK») فلا ترفض الرابط. */
+    if (t.marks.dose === false || t.marks.mod === false) return null;
+    /* الاسم العلمي + الجرعة يحسمان ولو اختلف البراند تماماً (الورقة مكتوبة بالعلمي أو أخطأ الذكاء في القراءة) */
+    if (t.marks.sci && t.marks.dose === true && t.marks.form !== false) return t.p;
+    if (!n) return (t.score >= 52 && t.marks.name >= 40) || (t.marks.sci && t.marks.dose === true) ? t.p : null;
+    /* الجرعة تطابق عند الأول ولم تطابق عند الثاني = الحسم */
+    if (t.marks.dose === true && n.marks.dose !== true && t.marks.name >= 40) return t.p;
+    /* اسم مطابق حرفياً + جرعة مطابِقة وفارق بيّن على الأخ */
+    if (t.marks.dose === true && t.score - n.score >= 16) return t.p;
+    /* الشكل قد يُقرأ خطأً في الورقة، فلا يكون نقضاً حين يقوى الاسم والجرعة */
+    if (t.marks.dose === true && t.marks.name >= 46 && t.score - n.score >= 20) return t.p;
+    if (t.marks.dose === true && t.score - n.score >= 34) return t.p;
+    /* الورقة بلا حرعة ولا رقم، والاسم مطابق حرفياً بتمام مُتميِّزاته، والآخر اسمٌ أنقص:
+       «PANADOL EXTRA» هو «Panadol Extra» لا «Panadol 500mg Tab» — الحسم للاسم لأنه الدليل الوحيد */
+    if (t.marks.noLineDose && t.marks.name >= 70 && t.marks.mod !== false
+      && n.marks.name < 70 && t.score - n.score >= 16) return t.p;
+    return null;
+  }
+  /* ★ الأصناف الثابتة: تسعة أصناف تدخل المخزن دائماً باسم واحد مهما كتبت المذاخر — بالتحليل لا بالاسم:
+     النسبة (0.9٪ / 5٪)، الحجم (100 مل / 500 مل)، التركيب (ملح وحده ≠ سكر وحده ≠ ملح+sكر = DNS)،
+     واللاكتيت الذي يفصل رنجر لاكتيت عن رنجر العادي، واللون (أو القياس) الذي يفصل الكانيولا. */
+  const RE_NS = /(saline|normal|sodium|chloride|\bns\b|nss)|نورم?ال|نورمل|سلاين|سالين|محلول ملحي|ملحي|كلوريد/;
+  const RE_GLU = /(glucose|glucos|dextrose|dns|\bgw\b|sugar|honey)/;
+  const RE_GLU_AR = /غلوكو[سز]|جلوكو[سز]|كلوكو[سز]|دكستروز|سكري|السكر|عسل/;
+  const RE_DNS = /\bd\.?\s?n\.?\s?s\b|د\s*ن\s*س/;
+  const RE_RIN = /ringer|ringwer|ringr|رين?جر|رن?جر|رنگر|رينغر|رنغر|ينجر/;
+  const RE_LAC = /lactated?|lactate|لاكتيت|لاكتات|لاكات|لكت/;
+  const RE_SET = /(giving\s*sets?|iv\s*sets?|ivset|infusion\s*sets?|anflex|macrolen|scalp\s*vein|extention)/;
+  const RE_SET_AR = /سيت|سيته|جهاز.{0,14}(سوائل|محلول|تسريب|وريد|اعطاء|إعطاء)|تسريب|كيوت/;
+  const RE_CAN = /cannula|canula|كانيولا|كانولا|كنولا|قنية/;
+  const RE_YEL = /yellow|اصفر|أصفر|صفرا|صفير/;
+  const RE_BLU = /blue|زرق|ازرق|أزرق/;
+  /* الكانيولا بالألوان معايير عالمية: 20G أصفر و22G أزرق — تُقرأ من القياس إن لم يُكتب اللون */
+  const GAUGE_COLOUR = { 20: 'yellow', 22: 'blue' };
+  function codeProd(code) {
+    const c = norm(code);
+    if (!c) return null;
+    const exact = state.products.filter(p => !p.deleted && norm(p.brandName) === c);
+    if (exact.length) return exact[0];
+    return state.products.find(p => !p.deleted && norm(p.brandName).startsWith(c + ' ')) || null;
+  }
+  /* الوحدات العربية كما تُطبع على أوراق المذاخر: «500 مل» و«0.9٪» — بلا تحويل لا يُقرأ حجم ولا نسبة
+     (\b لا يعمل بعد الحرف العربي، فاستُعمل lookahead يمنع انضمام الكلمة لما بعدها) */
+  const arU = w => new RegExp(String.raw`(\d)\s*(?:` + w + String.raw`)(?![0-9a-z\u0600-\u06FF])`, 'g');
+  const AR_UNIT_STEPS = [[arU('مل|ميلي|مليتر|ميليلتر'), '$1 ml'], [arU('ميكروغرام|مايكروغرام|مكغ'), '$1 mcg'],
+    [arU('ملغ|مغم|ميليغرام'), '$1 mg'], [arU('غرام|جرام|غم'), '$1 g'], [arU('وحدة|وحدات'), '$1 iu']];
+  function unitize(s) {
+    let out = String(s || '').replace(/٪/g, '%');
+    AR_UNIT_STEPS.forEach(([re, to]) => { out = out.replace(re, to); });
+    return out;
+  }
+  /* كل سطر يُفحص على النص الخام (لا norm يمسح النقطة من «0.9» ولا الأقواس من «(100ml)») */
+  function specialTarget(it) {
+    const raw = unitize([it.name, it.sci, it.form, it.doseV, it.doseU, it.dose, it.pack].join(' '));
+    const low = String(raw || '').toLowerCase();
+    const ar = norm(raw);
+    const vols = new Set(volList(raw)), pcts = new Set(pctList(raw));
+    const near = (S, v) => [...S].some(x => Math.abs(x - v) < 1e-6);
+    const put = (code, why) => { const p = codeProd(code); return p ? { id: p.id, why, code } : null; };
+    const gaugeM = /(\d{2})\s*(?:g|gauge|ch)\b/.exec(low);
+    const gauge = gaugeM ? +gaugeM[1] : 0;
+    /* جهاز السوائل يُشترى بالعلبة (25 أو 45 أو 50 قطعة) وسعرها مكتوب للعلبة كلها */
+    const pcsM = /(\d{1,3})\s*(?:p(?:cs?|ieces?|c)\b|set\b|cut\b|قطعة|قطع|كوت)/.exec(low + ' ' + ar);
+
+    if (RE_CAN.test(low) || RE_CAN.test(ar)) {
+      const col = RE_YEL.test(low) || RE_YEL.test(ar) ? 'yellow'
+        : RE_BLU.test(low) || RE_BLU.test(ar) ? 'blue' : (GAUGE_COLOUR[gauge] || '');
+      if (col === 'yellow') return put('كانيولا صفراء', 'كانيولا صفراء' + (gauge ? ' ' + gauge + 'G' : ''));
+      if (col === 'blue') return put('كانيولا زرقاء', 'كانيولا زرقاء' + (gauge ? ' ' + gauge + 'G' : ''));
+      return null;
+    }
+    if ((RE_SET.test(low) && !RE_CAN.test(low)) || RE_SET_AR.test(ar)) {
+      const s = put('ivset', 'جهاز إعطاء سوائل');
+      if (s) { s.split = true; s.pieces = pcsM ? +pcsM[1] : 0; }   /* سعر العلبة ÷ القطع المطبوع في الاسم */
+      return s;
+    }
+    if (RE_RIN.test(low) || RE_RIN.test(ar)) {
+      if (RE_LAC.test(low) || RE_LAC.test(ar)) return put('rl', 'رنجر لاكتيت');
+      return put('rs', 'رنجر سليوشن');
+    }
+    /* DNS = ملح + سكر معاً، ويُكتب أحياناً بالحروف لا بالكلمة */
+    const dns = RE_GLU.test(low) && /\bdns\b/.test(low) || RE_DNS.test(low) || RE_DNS.test(ar);
+    const glu = RE_GLU.test(low) || RE_GLU_AR.test(ar) || dns;
+    const sal = RE_NS.test(low) || RE_NS.test(ar) || dns;
+    if (glu && sal) return dns || near(pcts, 0.9) || near(vols, 500) || near(pcts, 5)
+      ? put('gs', 'غلوكوس سلاين DNS') : null;
+    if (sal && !glu) {
+      /* الحجم هو الفاصل بين ns100 وns500: بلا حجم مكتوب لا تُخمَّن واحدة منهما — اسأل */
+      if (near(vols, 100)) return put('ns100', 'نورمل سلاين 0.9٪ 100 مل');
+      if (near(vols, 500)) return put('ns500', 'نورمل سلاين 0.9٪ 500 مل');
+      return null;                                            /* الحجم غير مكتوب: لا تخمّن — اسأل */
+    }
+    if (glu && !sal) {
+      if (near(vols, 500) && (near(pcts, 5) || !pcts.size)) return put('gw', 'غلوكوس وتر 5٪ 500 مل');
+      if (!vols.size && near(pcts, 5)) return put('gw', 'غلوكوس وتر 5٪');
+      return null;
+    }
+    return null;
+  }
+  /* ★ ربط حيّ لكل سطر: المرشحون + علاماته (✓شركة ✓جرعة ✓شكل ✓علمي) + مستوى الثقة hi/mid/ask/new */
+  /* السطر قد يحمل الجرعة نصاً في «dose» أو مقسومة في «doseV/doseU» (الإدخال السريع) — كلاهما يُقرأ */
+  const lineDose = it => String(it.dose || '').trim() || (String(it.doseV || '').trim() + String(it.doseU || '').trim());
   function autoLink(it) {
-    const ls = matchList(it.name, it.company, it.dose, it.form);
+    const sp = specialTarget(it);                       /* ★ الأصناف الثابتة تسبق كل تحليل */
+    if (sp) {
+      it.special = sp.why; it.splitPack = !!sp.split; it.pieces = +sp.pieces || 0;
+      it.marks = { name: 70, company: null, sci: null, dose: null, form: null, mod: null, special: sp.why };
+      it.alts = [sp.id]; it.ambiguous = false;
+      if (!it.forceNew) { it.productId = sp.id; it.conf = 'hi'; return findProd(sp.id); }
+      it.productId = null; it.conf = 'new'; return null;
+    }
+    it.special = ''; it.splitPack = false; it.pieces = 0;
+    const dt = lineDose(it);
+    const ls = matchList(it.name, it.company, dt, it.form, it.sci, it.price);
     it.marks = ls.length ? ls[0].marks : null;
     it.alts = ls.slice(0, 8).map(o => o.p.id);
-    const m = bestMatch(it.name, it.company, it.dose, it.form);
+    const m = bestMatch(it.name, it.company, dt, it.form, it.sci, it.price);
     it.ambiguous = !m && ls.length > 1;
     if (!it.forceNew) it.productId = m ? m.id : null;
+    const k = ls[0] && ls[0].marks;
+    it.conf = m ? (k && k.name >= 60 && (k.dose === true || k.sci) && (k.company || k.form === true) ? 'hi' : 'mid')
+      : (ls.length ? 'ask' : 'new');
     return it.productId ? findProd(it.productId) : null;
   }
 
@@ -190,6 +504,9 @@ Output must start with { and end with } and nothing else.`;
   function askBonus(lots) {
     return new Promise(res => {
       if (!lots || !lots.length) return res([]);
+      /* الإغلاق يستدعي onClose فوراً — لذلك يُحسم الوعد قبل الإغلاق ومرة واحدة فقط */
+      let settled = false;
+      const settle = v => { if (!settled) { settled = true; res(v); } };
       const body = h('div', { class: 'pm-bonus' },
         h('div', { class: 'bn-tip' }, 'عدد البونص لا يُضاف إلى عدد الشراء في القائمة — يُسجَّل في دفتر البونص، يُزاد في المخزون، ويظهر في تقارير البونص وربيحه.'),
         ...lots.map(L => h('div', { class: 'pm-brow' },
@@ -198,10 +515,10 @@ Output must start with { and end with } and nothing else.`;
           h('span', {}, `${Math.round(L.bonusQty / Math.max(1e-6, L.buyQty) * 10000) / 100}% مجاناً`))));
       openModal({ title: 'رُصد بونص في القائمة الورقية', icon: 'gift', wide: true, body,
         actions: [
-          { label: 'لا، شراء عادي', cls: 'n', onClick: c => { c(); res([]); } },
-          { label: 'نعم، أضف البونص', cls: 'g', icon: 'gift', big: true, onClick: c => { c(); res(lots); } },
+          { label: 'لا، شراء عادي', cls: 'n', onClick: c => { settle([]); c(); } },
+          { label: 'نعم، أضف البونص', cls: 'g', icon: 'gift', big: true, onClick: c => { settle(lots); c(); } },
         ],
-        onClose: () => res([]) });
+        onClose: () => settle([]) });
     });
   }
 
@@ -217,6 +534,22 @@ Output must start with { and end with } and nothing else.`;
 
   /* ★ صنف جديد من الماسح — الاسم: التجاري + الجرعة + الشكل (إنكليزي LTR)، والجرعة رقم + وحدة كما في صفحة الصنف،
      والشركة لا تدخل حقل الاسم أبداً. الصنف الموجود لا يُلمَس هنا: زيادته ومتوسط تكلفتهما تحدث في «حفظ قائمة الشراء» */
+  const pkInt = v => Math.max(0, Math.round(+v || 0));
+  const PK_KEYS = ['uBig', 'nMid', 'uMid', 'nSmall', 'uSmall', 'sale'];
+  const pkKey = k => PK_KEYS.includes(k);
+  const baseF = us => (us || []).reduce((x, u) => x * Math.max(1, +u.perNext || 1), 1);
+  const unitIdxOf = (it, p) => Math.max(0, Math.min((p.units || []).length - 1, +it.unitIdx || 0));
+  /* التعبئة كما يبنيها الإدخال السريع: الكبرى أولاً والصغرى أخيراً، وperNext = عدد الأصغر داخل الأكبر.
+     بلا أرقام = قطعة واحدة، فلا يتغيّر سلوك الماسح لمن لا يعبّئ الخانات */
+  function pkUnits(pk) {
+    if (!pk) return null;
+    const small = { name: String(pk.uSmall || '').trim() || 'قطعة', perNext: 1 };
+    const big = String(pk.uBig || '').trim(), mid = String(pk.uMid || '').trim();
+    const nMid = pkInt(pk.nMid), nSmall = pkInt(pk.nSmall);
+    if (mid && nMid > 1 && nSmall > 1) return [{ name: big || 'كرتون', perNext: nMid }, { name: mid, perNext: nSmall }, small];
+    if (big && nMid > 1) return [{ name: big, perNext: nMid }, small];
+    return [small];
+  }
   async function createProduct(it) {
     const price = +it.price || 0;
     const profit = +(state.settings.profitPct ?? 30);
@@ -227,6 +560,10 @@ Output must start with { and end with } and nothing else.`;
     const dose = doseV ? doseV + doseU : String(it.dose || '').trim();
     let form = String(it.form || '').trim();
     if (form && !FORMS.includes(form)) FORMS.push(form); // شكل جديد يُضاف لقائمة الأشكال تلقائياً
+    /* ★ سعر الفاتورة للوحدة الكبرى دائماً، والبيع للوحدة الصغرى: بقسمة التعبئة يُبنى الصنف مكتملاً من الماسح */
+    const units = pkUnits(it.pk) || [{ name: 'قطعة', perNext: 1 }];
+    const bf = baseF(units);
+    const salePk = pkInt(it.pk && it.pk.sale);
     const p = {
       id: uid(),
       brandName: [brand, dose, form].filter(Boolean).join(' '),
@@ -234,9 +571,9 @@ Output must start with { and end with } and nothing else.`;
       barcodes: [genBarcode()],
       form: form || 'Tab', dose, expiry: normExpiry(it.expiry), featured: false,
       company, country: '',
-      units: [{ name: 'قطعة', perNext: 1 }],
+      units,
       purchasePriceTop: price,
-      salePriceBase: price ? Math.round(price * (1 + profit / 100)) : 0,
+      salePriceBase: salePk > 0 ? salePk : (price ? Math.round(price / bf * (1 + profit / 100)) : 0),
       stockBase: 0, createdAt: Date.now(), fromScanner: true,
       stockLog: [],
     };
@@ -247,28 +584,178 @@ Output must start with { and end with } and nothing else.`;
   }
 
   /* ★ لا موديلات ثابتة: تُقرأ قائمة الموديلات المتاحة فعلاً لمفتاحك ثم تُرتَّب بالأفضلية */
-  const PREFERRED = ['gemini-flash-latest', 'gemini-2.5-flash', 'gemini-flash-lite-latest', 'gemini-2.5-flash-lite', 'gemini-2.0-flash', 'gemini-2.0-flash-lite'];
-  const FALLBACK  = ['gemini-flash-latest', 'gemini-2.5-flash', 'gemini-2.5-flash-lite'];
+  const GB = 'https://generativelanguage.googleapis.com/v1beta';
+  const XB = 'https://api.x.ai/v1';
+  /* واجهات المزوّدين المتوافقة مع OpenAI — للقارئ الثاني (نفس مفاتيح مركز الذكاء الاصطناعي) */
+  const OAI = {
+    xai: 'https://api.x.ai/v1',
+    groq: 'https://api.groq.com/openai/v1',
+    openai: 'https://api.openai.com/v1',
+    mistral: 'https://api.mistral.ai/v1',
+    openrouter: 'https://openrouter.ai/api/v1',
+  };
+  const PROV_LAB = { gemini: 'Gemini', xai: 'Grok', groq: 'Groq', openai: 'ChatGPT', mistral: 'Pixtral', openrouter: 'OpenRouter', anthropic: 'Claude', deepseek: 'DeepSeek', perplexity: 'Perplexity' };
+  /* من يقرأ الصور فعلاً عند كل مزوّد — الفلترة على أسماء نماذج مفتاحك الحقيقي */
+  const VIMG = {
+    gemini: n => /^gemini-/.test(n) && !/(embedding|tts|live|robotics|computer|aqa|image|gemma)/.test(n),
+    xai: n => /^grok-/.test(n) && !/(imagine|video|audio)/.test(n),
+    groq: n => /vision|llama-4-scout|-vl-|pixtral|qwen.*vl/i.test(n),
+    openai: n => /gpt-4o|gpt-4\.1|gpt-4\.5|vision/i.test(n),
+    mistral: n => /pixtral|vision/i.test(n),
+    openrouter: n => /gemini|claude|gpt-4o|gpt-4\.1|gpt-5|pixtral|vision|-vl-|llama-4|grok/i.test(n),
+  };
+  let oaiCache = Object.create(null);
+  const GEM_IMG = n => /^gemini-/.test(n) && !/(embedding|tts|live|robotics|computer|aqa|image|gemma)/.test(n);
+  const GROK_IMG = n => /^grok-/.test(n) && !/(imagine|video|audio)/.test(n);
+  const PREFERRED = ['gemini-2.5-pro', 'gemini-2.5-flash', 'gemini-flash-latest', 'gemini-2.0-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash-lite', 'gemini-flash-lite-latest'];
+  const FALLBACK  = ['gemini-2.5-flash', 'gemini-flash-latest', 'gemini-2.5-flash-lite'];
+  const GROK_PREF = ['grok-4-1-fast-reasoning', 'grok-4', 'grok-4-0709', 'grok-4-1-fast', 'grok-2-vision-1212', 'grok-2-vision-latest'];
+  /* ★ النماذج المعروضة للاختيار = المجانية أو مفتوحة الأوزان وحدها.
+     جمناي: عائلة flash تحت الخطة المجانية (بلا فاتورة)، والمدفوع المُغلق (pro/image/preview خاص) لا يُعرض.
+     الآخرون: أوزان مفتوحة تعمل بلا رصيد (Groq/Mistral) أو نسخ «:free» على OpenRouter.
+     مزوّد لا يملك خياراً مجانياً (Grok) تُعرض نماذج صورِه مع تنبيه صريح — فإسكات القارئ الثاني أسوأ من رصيدِه. */
+  const FREE_GEM = n => /^gemini-2\.[05]-(flash|flash-lite)(-|$)/.test(n) || /^gemini-(flash|flash-lite)-latest$/.test(n);
+  const OPEN_CHAT = {
+    groq: n => /llama-4-scout|gpt-oss|qwen[0-9.]*-vl|pixtral|-vl-/i.test(n),
+    mistral: n => /pixtral-12b|pixtral-24|mistral-small|open/i.test(n),
+    openrouter: n => /:free$/i.test(n) || /llama-4|qwen[0-9.]*-vl|pixtral|gemini-2\.[05]-flash/i.test(n),
+    openai: () => false,
+    xai: () => false,
+  };
+  const isFreeModel = (pid, n) => pid === 'gemini' ? (FREE_GEM(n) && GEM_IMG(n)) : !!(OPEN_CHAT[pid] && OPEN_CHAT[pid](n));
   const sleep = ms => new Promise(r => setTimeout(r, ms));
-  let modelCache = { key: '', list: null, ts: 0 };
+  /* ★ قوائم النماذج تُخزَّن لكل مفتاح على حدة، وبطلب واحدٍ جارٍ لكل مفتاح.
+     كانت خانة واحدة يتبادلها مفتاحان: كل تبديل يمسح القائمة، فتُسحب من الإنترنت قبل كل محاولة
+     وتضيع اثنتا عشرة ثانية من المهلة في غير القراءة، وتصير المحاولة الأولى غير الثانية على نفس الصورة */
+  const LIST_OK_MS = 900000, LIST_BAD_MS = 120000;
+  const listCache = Object.create(null), listBusy = Object.create(null);
+  const cacheHit = ck => {
+    const c = listCache[ck];
+    if (!c) return undefined;
+    if (Date.now() - (+c.ts || 0) > (c.list ? LIST_OK_MS : LIST_BAD_MS)) return undefined;
+    return c.list;
+  };
+  const listOnce = (ck, job) => {
+    if (listBusy[ck]) return listBusy[ck];
+    listBusy[ck] = Promise.resolve().then(job).then(
+      names => { const l = Array.isArray(names) && names.length ? names : null; listCache[ck] = { list: l, ts: Date.now() }; return l; },
+      () => { listCache[ck] = { list: null, ts: Date.now() }; return null; }
+    ).then(v => { delete listBusy[ck]; return v; });
+    return listBusy[ck];
+  };
+  /* ★ كتم القارئ الثاني لكل مفتاح بنفسه، ثلاث دقائق، لا لعشر دقائق على المزوّد كله:
+     مفتاح Groq واحد بلا رصيد كان يُسكت كل قارئ ثانٍ فيسقط التدقيق المزدوج وتختلف المحاولة عن أختها */
+  const MUTE_MS = 180000;
+  const muteMap = Object.create(null);
+  const muteKey = (ent, why) => {
+    const id = String((ent && ent.id) || '');
+    if (!id) return;
+    muteMap[id] = { until: Date.now() + MUTE_MS, why: String(why || 'بلا رصيد'), label: String((ent && (ent.label || ent.provider)) || id) };
+  };
+  const isMuted = ent => {
+    const m = ent && ent.id ? muteMap[String(ent.id)] : null;
+    return m && +m.until > Date.now() ? m : null;
+  };
+  const mutedNotes = () => Object.keys(muteMap)
+    .map(id => muteMap[id])
+    .filter(m => m && +m.until > Date.now())
+    .map(m => `${m.label}: ${m.why} — يعود بعد ${Math.max(1, Math.round((+m.until - Date.now()) / 60000))} دقيقة`);
+  const clearMutes = () => { Object.keys(muteMap).forEach(id => { delete muteMap[id]; }); };
 
-  async function listModels(apiKey) {
-    if (modelCache.list && modelCache.key === apiKey && Date.now() - modelCache.ts < 600000) return modelCache.list;
+  /* ★ إعدادات الماسح (نماذج + مفتاح Grok) تُحفظ في IndexedDB داخل مخزن «meta»:
+     لا تُرفع إلى Firebase إطلاقاً لأن Sync.push يتجاهل مخزن meta أصلاً */
+  const cfg = { geminiModel: '', grokKey: '', grokModel: '', secProv: '', dual: true, verify: true };
+  let cfgLoaded = false;
+  async function loadCfg() {
+    if (cfgLoaded) return cfg;
+    cfgLoaded = true;
     try {
-      const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000&key=${encodeURIComponent(apiKey)}`);
+      const m = await DB.get('meta', 'scanCfg');
+      if (m) Object.keys(cfg).forEach(k => { if (m[k] !== undefined && m[k] !== null) cfg[k] = m[k]; });
+    } catch (_) {}
+    return cfg;
+  }
+  async function saveCfg(patch) {
+    await loadCfg();
+    const p = patch || {};
+    /* مفتاح Grok جديد أو مزوّد ثانٍ جديد أو نموذج ثانٍ جديد = فرصة جديدة: يُلغى كتم القارئ الثاني فوراً */
+    if ((p.grokKey !== undefined && p.grokKey !== cfg.grokKey) || (p.secProv !== undefined && p.secProv !== cfg.secProv) || (p.grokModel !== undefined && p.grokModel !== cfg.grokModel)) clearMutes();
+    Object.assign(cfg, p);
+    try { await DB.put('meta', Object.assign({ id: 'scanCfg' }, cfg)); } catch (_) {}
+    return cfg;
+  }
+  async function fetchT(url, init, ms) {
+    const ctl = new AbortController();
+    const to = setTimeout(() => ctl.abort(), ms || 20000);
+    try { return await fetch(url, Object.assign({}, init, { signal: ctl.signal })); }
+    finally { clearTimeout(to); }
+  }
+
+  /* ★ كل مفتاح وقائمته: تُحفظ النتيجة كما هي (ولو فارغة) خمس عشرة دقيقة، ويحفظ الفشل دقيقتين —
+     فلا يُعاد السحب البطيء قبل كل قراءة وكل تدقيق، ولا يتبدّل ترتيب النماذج بين المحاولات */
+  async function listModels(apiKey) {
+    const k = String(apiKey || '').trim();
+    if (!k) return null;
+    const ck = 'gemini|' + k, hit = cacheHit(ck);
+    if (hit !== undefined) return hit;
+    return listOnce(ck, async () => {
+      const r = await fetchT(`${GB}/models?pageSize=200&key=${encodeURIComponent(k)}`, {}, 12000);
       if (!r.ok) return null;
       const d = await r.json();
-      const names = (d.models || [])
+      return (d.models || [])
         .filter(m => (m.supportedGenerationMethods || []).includes('generateContent'))
         .map(m => String(m.name || '').replace(/^models\//, ''));
-      modelCache = { key: apiKey, list: names, ts: Date.now() };
-      return names;
-    } catch (_) { return null; }
+    });
+  }
+  /* ★ نماذج Grok المتاحة لمفتاحك فعلاً (واجهة xAI المتوافقة مع OpenAI) */
+  async function listGrokModels(apiKey) {
+    const k = String(apiKey || '').trim();
+    if (!k) return null;
+    const ck = 'xai|' + k, hit = cacheHit(ck);
+    if (hit !== undefined) return hit;
+    return listOnce(ck, async () => {
+      const r = await fetchT(`${XB}/models`, { headers: { Authorization: 'Bearer ' + k } }, 12000);
+      if (!r.ok) return null;
+      const d = await r.json();
+      return ((d && (d.data || d.models)) || []).map(m => String(m.id || m.name || '')).filter(GROK_IMG);
+    });
+  }
+  /* ★ نماذج أي مزوّد (واجهة OpenAI) المرشَّحة لمن يقرأ الصور فعلاً — قائمة حيّة من مفتاحك لا أسماء متخيَّلة */
+  async function chatModels(pid, apiKey) {
+    const base = OAI[pid];
+    const k = String(apiKey || '').trim();
+    if (!base || !k) return null;
+    const ck = pid + '|' + k, old = oaiCache[ck], ttl = old && old.list ? 900000 : 60000;
+    if (old && Date.now() - old.ts < ttl) return old.list;
+    try {
+      const r = await fetchT(base + '/models', { headers: { Authorization: 'Bearer ' + k } }, 12000);
+      if (!r.ok) { oaiCache[ck] = { list: null, ts: Date.now() }; return null; }
+      const d = await r.json();
+      const ok = VIMG[pid] || (() => true);
+      const names = ((d && (d.data || d.models)) || []).map(m => String((m && (m.id || m.name)) || '')).filter(n => n && ok(n));
+      oaiCache[ck] = { list: names.length ? names : null, ts: Date.now() };
+      return oaiCache[ck].list;
+    } catch (_) { oaiCache[ck] = { list: null, ts: Date.now() }; return null; }
+  }
+  /* ★ قوائم الإعدادات: كل نموذج يقدر يقرأ الصور تحت مفتاحك، لا أسماء متخيَّلة */
+  async function geminiChoices(apiKey) {
+    const avail = await listModels(apiKey);
+    if (!avail || !avail.length) return FALLBACK.slice();
+    const img = avail.filter(GEM_IMG);
+    const pref = PREFERRED.filter(n => img.includes(n));
+    return [...pref, ...img.filter(n => !pref.includes(n)).sort()];
+  }
+  async function grokChoices(apiKey) {
+    const avail = await listGrokModels(apiKey);
+    if (!avail || !avail.length) return GROK_PREF.slice();
+    const pref = GROK_PREF.filter(n => avail.includes(n));
+    return [...pref, ...avail.filter(n => !pref.includes(n)).sort()];
   }
   function orderModels(avail) {
-    if (!avail || !avail.length) return FALLBACK;
-    const pref = PREFERRED.filter(n => avail.includes(n));
-    const rest = avail.filter(n => /flash/.test(n) && !/(preview|exp|tts|image|live|audio|thinking|robotics|computer|embedding|learnlm)/.test(n) && !pref.includes(n)).sort().reverse();
+    const pool = (avail || []).filter(GEM_IMG);
+    if (!pool.length) return FALLBACK;
+    const pref = PREFERRED.filter(n => pool.includes(n));
+    const rest = pool.filter(n => /(flash|pro)/.test(n) && !/(preview|exp|thinking|robotics|computer|embedding|learnlm)/.test(n) && !pref.includes(n)).sort().reverse();
     const out = [...pref, ...rest].slice(0, 6);
     return out.length ? out : FALLBACK;
   }
@@ -277,41 +764,431 @@ Output must start with { and end with } and nothing else.`;
     return ((c0 && c0.content && c0.content.parts) || []).map(p => p.text || '').join('');
   };
 
-  /* نداء Gemini: تبديل ذكي + إعادة محاولة عند الازدحام/الحصة + إظهار السبب الحقيقي لكل موديل */
-  async function callGemini(base64, mime, apiKey) {
-    const models = orderModels(await listModels(apiKey));
-    const errors = [];
-    for (const model of models) {
-      for (let attempt = 0; attempt < 2; attempt++) {
-        const gen = { temperature: 0, maxOutputTokens: 16384, responseMimeType: 'application/json' };
-        if (model === 'gemini-2.5-flash') gen.thinkingConfig = { thinkingBudget: 0 }; // يمنع استهلاك التوكنز في «التفكير»
-        let res;
-        try {
-          res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              contents: [{ role: 'user', parts: [{ text: PROMPT }, { inlineData: { mimeType: mime, data: base64 } }] }],
-              generationConfig: gen,
-            }),
-          });
-        } catch (e) { errors.push(`${model}: تعذّر الاتصال بالإنترنت`); break; }
-        if (res.ok) {
-          const data = await res.json();
-          if (textOf(data).trim()) return data;
-          const why = (data.promptFeedback && data.promptFeedback.blockReason) || (data.candidates && data.candidates[0] && data.candidates[0].finishReason) || 'ردّ فارغ';
-          errors.push(`${model}: ${why}`); break;
-        }
-        const err = await res.json().catch(() => ({}));
-        const msg = String((err && err.error && err.error.message) || '').slice(0, 140);
-        if (res.status === 401 || res.status === 403 || (res.status === 400 && /api key/i.test(msg)))
-          throw new Error(`المفتاح مرفوض (${res.status}): ${msg}`);
-        errors.push(`${model} (${res.status}): ${msg || 'خطأ'}`);
-        if ([429, 500, 503].includes(res.status) && attempt === 0) { await sleep(2500); continue; }
-        break;
+  /* القراءة: الدليل يُسجَّل على المفتاح ونموذجِه معاً، والمهلة الأولى كافية لتنهي القراءة فعلاً */
+  const DEAD_MS = 10800000;   /* 404: هذا النموذج ليس تحت هذا المفتاح — يُترك ثلاث ساعات */
+  const SLOW_MS = 300000;     /* بطيء أو 503 أو ردّ فارغ: خمس دقائق ثم يعود من تلقاء نفسه */
+  const deadMap = Object.create(null), slowMap = Object.create(null);
+  const pairOf = (ent, m) => String((ent && ent.id) || 'anon') + '|' + String(m || '');
+  const gateOf = (tbl, ent, m) => { const t = +tbl[pairOf(ent, m)] || 0; return t > Date.now() ? t : 0; };
+  const gateOn = (tbl, ent, m, ms) => { tbl[pairOf(ent, m)] = Date.now() + ms; };
+  const gateLeft = t => Math.max(1, Math.round(((+t || 0) - Date.now()) / 60000));
+  const heavyModel = m => /pro|deepseek|reasoner|o1|o3|thinking|grok-4/.test(String(m || ''));
+  /* ★ ميزانية صريحة: الأول يأخذ نصيبه كاملاً لينهي القراءة — كانت 26 ثانية على flash مهما بقي من الوقت،
+     وفاتورة طويلة تحتاج أكثر، فيظهر الفشل ثم تنجح محاولة تالية صادفت نموذجاً أخف أو نصاً أقصر */
+  function modelMs(m, left, rank) {
+    const l = Math.max(6000, +left || 60000);
+    const cap = heavyModel(m) ? 75000 : 45000;
+    if (l < 20000) return Math.round(l);
+    if (!(+rank > 0)) return Math.round(Math.min(cap, l - 8000));
+    return Math.round(Math.max(12000, Math.min(cap, (l - 8000) / (rank + 2))));
+  }
+  /* ★ المرشّحون بترتيب ثابت: المختار أولاً ثم بقية القائمة كما هي، والمحظور بالدليل في آخر الطابور
+     ولا يُحذف أبداً — قد يكون كل ما عند المفتاح محظوراً مؤقتاً، فيُجرَّب ولا يُغلق الماسح */
+  function candidates(pool, want, ent) {
+    const all = (pool || []).slice();
+    const w = String(want || '').trim();
+    if (w) { const i = all.indexOf(w); if (i > 0) { all.splice(i, 1); all.unshift(w); } else if (i < 0) all.unshift(w); }
+    const live = all.filter(n => !gateOf(deadMap, ent, n) && !gateOf(slowMap, ent, n));
+    return live.length ? live : all;
+  }
+  /* الاسم القديم الباقي للتدقيق: كل مفاتيح القارئ الثاني مكتمومة الآن، لا مزوّد Grok وحده */
+  const grokDead = () => mutedNotes().length > 0;
+  async function httpVision(url, init, model, signal, ms) {
+    const budget = Math.max(8000, Math.min(+ms || 55000, 115000));
+    const ctl = new AbortController();
+    const to = setTimeout(() => ctl.abort(), budget);
+    const relay = () => ctl.abort();
+    if (signal) signal.addEventListener('abort', relay, { once: true });
+    let res, data = null, txt = '';
+    try {
+      res = await fetch(url, Object.assign({}, init, { signal: ctl.signal }));
+      txt = await res.text();
+      try { data = JSON.parse(txt); } catch (_) { data = null; }
+    } catch (e) {
+      if (signal && signal.aborted) { const er = new Error('أُلغيت القراءة'); er.cancelled = true; throw er; }
+      const slow = !!(e && e.name === 'AbortError');
+      const er = new Error(`${model}: ${slow ? `انتهت مهلة ${Math.round(budget / 1000)} ثانية (نموذج بطيء أو اتصال ضعيف)` : 'تعذّر الاتصال بالإنترنت'}`);
+      er.slow = slow; er.retryable = !slow;
+      throw er;
+    } finally {
+      clearTimeout(to);
+      if (signal) signal.removeEventListener('abort', relay);
+    }
+    if (!res.ok) {
+      const msg = String((data && data.error && data.error.message) || txt || '').replace(/\s+/g, ' ').slice(0, 150);
+      const low = msg.toLowerCase();
+      const er = new Error(`${model} (${res.status}): ${msg || 'خطأ'}`);
+      er.noCredits = (res.status === 402 || res.status === 403) && /(credit|billing|licence|license|payment|purchase|insufficient|permission[_ -]?denied|disabled|has not been used|not been enabled|quota)/.test(low);
+      er.noModel = res.status === 404 || (res.status === 400 && /(not found|no longer|end of its life|stopped working|unknown model|unsupported model)/.test(low));
+      /* ★ خطأ 403 لا يثبت موت المفتاح: أغلب حالاته إعدادات المشروع (الـ API معطّل أو بلا فوترة).
+         جوجل يكتب الرفض بصيغة PERMISSION_DENIED بخط سفلي، وال pattern القديم كان يبحث بشرطة
+         فلا يجده، ويوسم المفتاح «مرفوض» نهائيًا ويسري على كل الأجهزة — وهذا أصل تعطل الماسح المتقطع.
+         الموت الحقيقي هو 401 أو نص صريح داخل 400، وسوم الإعدام يبقى لهما وحدهما */
+      er.badKey = !er.noCredits && !er.noModel && (res.status === 401 || (res.status === 400 && /(api ?key|invalid key|unauthor|revoked|leaked)/.test(low)));
+      er.noVision = res.status === 400 && /(image|vision|multimodal|content type|does not support|unsupported)/.test(low);
+      er.retryable = [402, 403, 429, 500, 502, 503, 504].includes(res.status);
+      throw er;
+    }
+    return data;
+  }
+  async function geminiRead(base64, mime, apiKey, model, prompt, signal, ms) {
+    const gen = { temperature: 0, maxOutputTokens: 16384, candidateCount: 1, responseMimeType: 'application/json' };
+    if (/flash/.test(model)) gen.thinkingConfig = { thinkingBudget: 0 };   /* بلا «تفكير» — أسرع بمراتب وأقل توكنزاً */
+    else if (/gemini-2\.5-pro/.test(model)) gen.thinkingConfig = { thinkingBudget: 512 };
+    const data = await httpVision(`${GB}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: prompt }, { inlineData: { mimeType: mime, data: base64 } }] }], generationConfig: gen }),
+    }, model, signal, ms);
+    const text = textOf(data);
+    if (!text.trim()) {
+      const why = (data.promptFeedback && data.promptFeedback.blockReason) || (data.candidates && data.candidates[0] && data.candidates[0].finishReason) || 'ردّ فارغ';
+      const er = new Error(`${model}: ${why}`); er.retryable = true; throw er;
+    }
+    return text;
+  }
+  async function chatRead(pid, dataUrl, apiKey, model, prompt, signal, ms) {
+    const hdr = { 'Content-Type': 'application/json', Authorization: 'Bearer ' + apiKey };
+    if (pid === 'openrouter') { hdr['HTTP-Referer'] = 'https://localhost'; hdr['X-Title'] = 'DarbAlShifa POS'; }
+    const data = await httpVision(OAI[pid] + '/chat/completions', {
+      method: 'POST',
+      headers: hdr,
+      body: JSON.stringify({ model, temperature: 0, max_tokens: 16000,
+        messages: [{ role: 'user', content: [{ type: 'text', text: prompt }, { type: 'image_url', image_url: { url: dataUrl } }] }] }),
+    }, model, signal, ms);
+    const c = (data.choices || [])[0];
+    const cc = c && c.message && c.message.content;
+    const text = typeof cc === 'string' ? cc : (Array.isArray(cc) ? cc.map(x => x.text || '').join('') : '');
+    if (!text.trim()) { const er = new Error(`${model}: ردّ فارغ`); er.retryable = true; throw er; }
+    return text;
+  }
+  /* ★ القائمة الحيّة وحدها: لا ترتيب مركز المفاتيح ولا انتظار. كان plan() يسأل كل مفتاح عند
+     كل مزوّد في الشبكة قبل كل محاولة، فتضيع ثوانٍ من المهلة وتتبدّل القائمة بين محاولة وأخرى */
+  async function gemModels(ent) {
+    const out = [];
+    const push = n => { const s = String(n || ''); if (s && GEM_IMG(s.toLowerCase()) && !out.includes(s)) out.push(s); };
+    try { (await geminiChoices(ent ? ent.key : '')).forEach(push); } catch (_) {}
+    if (!out.length) FALLBACK.forEach(push);
+    /* ★ المجاني أولاً: لا يُستهلك رصيد المدفوع ما دام تحت المفتاح ما يعمل بالخطة المجانية */
+    out.sort((a, b) => (isFreeModel('gemini', b) ? 1 : 0) - (isFreeModel('gemini', a) ? 1 : 0));
+    return candidates(out, String(cfg.geminiModel || '').trim(), ent).slice(0, 5);
+  }
+  /* ★ المتعثّر يسقط فوراً إلى التالي، والدليل يبقى على هذا المفتاح وحده فلا يُعاقب بقية المفاتيح */
+  async function geminiAttempt(base64, mime, apiKey, prompt, signal, budgetMs, ent) {
+    const models = await gemModels(ent);
+    const t0 = Date.now();
+    const left = () => (+budgetMs || 90000) - (Date.now() - t0);
+    const errors = [], notes = [];
+    for (let mi = 0; mi < models.length; mi++) {
+      const model = models[mi];
+      if (left() < 9000) { errors.push('اقتربت المهلة الكلية'); break; }
+      try {
+        const text = await geminiRead(base64, mime, apiKey, model, prompt, signal, modelMs(model, left(), mi));
+        /* ★ شفاء ذاتي: مفتاحٌ قرأ فعلاً يُمسح عنه وسم «مرفوض» ومنه وسم الاستهلاك — لا يحتاج المستخدم
+           أن يُطفّئ مفاتيحه ويُعيد تشغيلها ليشتغل الماسح */
+        if (ent && ent.bad && typeof AIHub !== 'undefined' && AIHub.resetState) { try { AIHub.resetState(ent.id); } catch (_) {} }
+        return text;
+      } catch (e) {
+        if (e && e.cancelled) throw e;
+        if (e && e.badKey) { const bk = new Error('مفتاح ' + ((ent && ent.label) || 'Gemini') + ' مرفوض — ' + e.message); bk.keyBad = true; throw bk; }
+        errors.push((e && e.message) || String(e));
+        if (e && e.noModel) { gateOn(deadMap, ent, model, DEAD_MS); notes.push(`${model}: ليس تحت مفتاحك — يُترك ${gateLeft(gateOf(deadMap, ent, model))} دقيقة`); }
+        else if (e && e.noVision) notes.push(`${model}: لا يقرأ الصور`);
+        else if (e && (e.slow || e.retryable)) { gateOn(slowMap, ent, model, SLOW_MS); notes.push(`${model}: بطيء هذه المرة — يُترك ${gateLeft(gateOf(slowMap, ent, model))} دقيقة`); }
       }
     }
-    throw new Error(errors.length ? errors.join(' ║ ') : 'تعذّر الاتصال بخدمة القراءة');
+    const er = new Error(errors.length ? errors.join(' ║ ') : 'تعذّر الاتصال بخدمة Gemini');
+    er.allFailed = true; er.notes = notes;
+    er.slow = /مهلة/.test(er.message); er.noModel = /\(404\)/.test(er.message);
+    throw er;
+  }
+  /* ★ القارئ الثاني عند مزوّد بعينه: نماذج الصور الحيّة تحت مفتاحه، والدليل على مفتاحه وحده */
+  async function otherAttempt(ent, pic, prompt, signal, budgetMs) {
+    let pool = (await chatModels(ent.provider, ent.key)) || [];
+    /* المجاني/مفتوح الوزن أولاً: المدفوع المغلَق لا يتقدّم عليه ما دام موجوداً تحت نفس المفتاح */
+    pool = pool.filter(n => isFreeModel(ent.provider, n)).concat(pool.filter(n => !isFreeModel(ent.provider, n)));
+    const pref = String(cfg.grokModel || '').trim();
+    const models = candidates(pool, pool.includes(pref) ? pref : '', ent).slice(0, 3);
+    if (!models.length) { const er = new Error(`لا نموذج صور تحت مفتاح ${ent.label}`); er.noModel = true; throw er; }
+    const t0 = Date.now();
+    const left = () => (+budgetMs || 60000) - (Date.now() - t0);
+    const errors = [];
+    for (let mi = 0; mi < models.length; mi++) {
+      const model = models[mi];
+      if (left() < 9000) break;
+      try {
+        const text = await chatRead(ent.provider, pic.dataUrl, ent.key, model, prompt, signal, modelMs(model, left(), mi));
+        if (ent.bad && typeof AIHub !== 'undefined' && AIHub.resetState) { try { AIHub.resetState(ent.id); } catch (_) {} }
+        return text;
+      } catch (e) {
+        if (e && e.cancelled) throw e;
+        if (e && e.noCredits) { muteKey(ent, 'بلا رصيد'); const er = new Error(`مفتاح ${ent.label} بلا رصيد — يُترك ثلاث دقائق`); er.mute = er.message; throw er; }
+        if (e && e.badKey) { const er = new Error(`مفتاح ${ent.label} مرفوض من مزوّده`); er.keyBad = true; throw er; }
+        errors.push(e.message);
+        if (e && e.noModel) gateOn(deadMap, ent, model, DEAD_MS);
+        else if (e && (e.slow || e.noVision)) gateOn(slowMap, ent, model, SLOW_MS);
+        else if (e && e.retryable && left() > 25000) { await sleep(1200); continue; }
+      }
+    }
+    const er = new Error(errors.length ? errors.join(' ║ ') : `تعذّر الاتصال بخدمة ${PROV_LAB[ent.provider] || ent.provider}`);
+    er.slow = /مهلة/.test(er.message);
+    throw er;
+  }
+
+  /* ★ كل المفاتيح من مركز «مفاتيح الذكاء الاصطناعي» السحابي المشترك — الماسح لا يملك مفتاحاً خاصاً به.
+     قراءة المخزن المحلي مرة واحدة، والانتظار القصير لا يكون إلا حين لا يوجد مفتاح إطلاقاً */
+  let coldWaited = false;
+  async function entries(pid) {
+    if (typeof AIHub === 'undefined' || !AIHub.keys) return [];
+    try { await AIHub.load(); } catch (_) {}
+    const pick = () => {
+      const out = [];
+      (AIHub.keys(pid) || []).forEach(k => { if (k && k.key && !out.some(x => x.key === k.key)) out.push(k); });
+      return out;
+    };
+    let ks = pick();
+    /* ★ الانتظار مرة واحدة في الجلسة ولا يكون إلا إن كان المركز خالياً أصلاً (أول تشغيل أو سحابة لم تصل بعد).
+       كان ينتظر كل مزوّد على حدة: خمسة مزوّدين بلا مفاتيح = عشر ثوانٍ تُحرق قبل أن تبدأ القراءة */
+    if (!ks.length && !coldWaited && !(typeof AIHub !== 'undefined' && AIHub.count && AIHub.count())) {
+      coldWaited = true;
+      for (let waited = 0; !ks.length && waited < 2000; waited += 400) { await sleep(400); ks = pick(); }
+    }
+    /* مفتاح هذا الحاسوب القديم (محلي فقط، لا يُرفع للسحابة) يُستعمل احتياطاً بلا ظهور */
+    if (!ks.length && pid === 'gemini') {
+      const lk = String((typeof state !== 'undefined' && state.settings && state.settings.geminiKey) || '').trim();
+      if (lk && !ks.some(x => x.key === lk)) ks.push({ id: 'local-gemini', key: lk, provider: 'gemini', label: 'مفتاح هذا الحاسوب' });
+    }
+    return ks;
+  }
+  /* مفاتيح القارئ الثاني: Groq ثم Grok ثم ChatGPT ثم Pixtral ثم OpenRouter — والمكتموم يُتخطّى وحده،
+     ومزوّد بلا نموذج صور لم يعد يُحرم بقية المزاود (كان الحظر على المزوّد كله بلا رجوع في الجلسة) */
+  async function secEntries() {
+    const out = [];
+    /* المزوّد المحدَّد في «مفاتيح الماسح» مقدَّم على غيره؛ الاختيار التلقائي يبقي الجميع في الطابور */
+    const want = String(cfg.secProv || '').trim();
+    const order = ['groq', 'xai', 'openai', 'mistral', 'openrouter'];
+    const pids = want && order.includes(want) ? [want, ...order.filter(p => p !== want)] : order;
+    for (const pid of pids) out.push(...(await entries(pid)));
+    return out.filter(k => !isMuted(k));
+  }
+  /* جمناي = الكاتب الأساسي: يمرّ على كل المفاتيح وكل نماذجها، والمهلة الكلية واحدة لا تتجزّأ */
+  async function gemRun(pic, prompt, signal, budgetMs, pre) {
+    const ks = (pre && pre.gem) || await entries('gemini');
+    if (!ks.length) throw new Error('لا يوجد مفتاح Gemini — أضفه من: الإعدادات ← مفاتيح الذكاء الاصطناعي');
+    const t0 = Date.now(), total = +budgetMs || 90000;
+    const left = () => Math.max(0, total - (Date.now() - t0));
+    const errs = [], notes = [];
+    for (const k of ks) {
+      if (left() < 12000) { errs.push('انتهت المهلة المخصّصة لجمناي قبل تجربة بقية المفاتيح'); break; }
+      try {
+        return await geminiAttempt(pic.base64, pic.mime, k.key, prompt, signal, left(), k);
+      } catch (e) {
+        if (e && e.cancelled) throw e;
+        if (e && e.keyBad && typeof AIHub !== 'undefined' && AIHub.markBad) AIHub.markBad(k.id, e.message);
+        if (e && e.notes) e.notes.forEach(n => { if (!notes.includes(n)) notes.push(n); });
+        errs.push(`${k.label}: ${(e && e.message) || e}`);
+      }
+    }
+    const er = new Error(errs.join(' ║ ') || 'كل مفاتيح Gemini تعثّرت');
+    er.notes = notes;
+    er.slow = /مهلة|انتهت المهلة/.test(er.message); er.noModel = /\(404\)/.test(er.message);
+    throw er;
+  }
+  /* القارئ الثاني: لا يكرّر مفتاحاً ولا ينافس جمناي، والكتم على المفتاح نفسه ثلاث دقائق */
+  async function otherRun(pic, prompt, signal, budgetMs, pre) {
+    const ks = (pre && pre.sec) || await secEntries();
+    if (!ks.length) throw new Error(mutedNotes().length ? mutedNotes()[0] : 'لا مفتاح مزوّد صور ثانٍ (Groq أو Grok) — اختياري لكنه يرفع الدقة');
+    const errs = [];
+    for (const k of ks) {
+      try { return await otherAttempt(k, pic, prompt, signal, budgetMs); }
+      catch (e) {
+        if (e && e.cancelled) throw e;
+        if (e && e.keyBad && typeof AIHub !== 'undefined' && AIHub.markBad) AIHub.markBad(k.id, e.message);
+        errs.push(`${k.label}: ${(e && e.message) || e}`);
+      }
+    }
+    const er = new Error(errs.join(' ║ ') || 'القارئ الثاني تعثّر');
+    er.slow = /مهلة/.test(er.message);
+    throw er;
+  }
+  /* ★ تصويت الأغلبية بين القراءات: لا يُبدَّل شيء إلا باتفاق مصدرَين */
+  function majority(list, numeric) {
+    const key = x => numeric ? String(+x || 0) : norm(String(x == null ? '' : x));
+    const cnt = new Map();
+    list.forEach(x => { const k = key(x); if (!k || k === '0') return; cnt.set(k, (cnt.get(k) || 0) + 1); });
+    if (!cnt.size) return null;
+    let best = '', bn = 0;
+    cnt.forEach((n, k) => { if (n > bn) { bn = n; best = k; } });
+    return { v: list.find(x => key(x) === best), agree: bn >= 2 || list.length <= 1 };
+  }
+  const itDose = it => String(it.doseV || '') + String(it.doseU || '');
+  /* ★ سطرٌ واحد فقط عند التطابق التام: الاسم مجرَّداً، والجرعة، والمُتميِّز.
+     اختلاف الجرعة يعني صنفاً آخر على الورقة — غلوكوفاج 500 و800 و1000 وXR ثلاثة أسطر أو أربعة،
+     ولا يدمجها الماسح ولا يحذف منها سطراً؛ يدمج فقط حين يكون القارئان قد كتبا نفس السطر. */
+  function sameLine(a, b) {
+    const ca = brandCore(a.name), cb = brandCore(b.name);
+    if (!ca || !cb || ca !== cb) return false;
+    const da = doseList([a.name, itDose(a), a.dose].join(' '));
+    const db = doseList([b.name, itDose(b), b.dose].join(' '));
+    if (da.length && db.length && !sameDose(da, db)) return false;
+    const ma = modSet([a.name, itDose(a)].join(' ')), mb = modSet([b.name, itDose(b)].join(' '));
+    if (ma.size !== mb.size || [...ma].some(m => !mb.has(m))) return false;
+    return true;
+  }
+  function foldInto(hit, x, tag) {
+    hit.src = hit.src || {};
+    hit.src[tag] = x;
+    if (!hit.readers.includes(tag)) hit.readers.push(tag);
+    const FNUM = ['qty', 'price', 'bonusQty', 'total'];
+    FNUM.forEach(f => {
+      const a = +hit[f] || 0, b = +x[f] || 0;
+      if (!a && !b) return;
+      if (!a) { hit[f] = b; return; }
+      if (b && a !== b) (hit.diff = hit.diff || []).push(f);
+    });
+    ['sci', 'form', 'company', 'expiry'].forEach(f => { if (!String(hit[f] || '').trim() && String(x[f] || '').trim()) hit[f] = x[f]; });
+    const h1 = formKey(hit.form), h2 = formKey(x.form);
+    if (h1 && h2 && h1 !== h2) (hit.diff = hit.diff || []).push('form');   /* الشكل اختلف: يُراجَع ولا يُحسم */
+    if (!String(hit.doseV || '').trim() && String(x.doseV || '').trim()) hit.doseV = String(x.doseV);
+    if (!String(hit.doseU || '').trim() && String(x.doseU || '').trim()) hit.doseU = String(x.doseU);
+    hit.dose = String(hit.doseV || '') + String(hit.doseU || '');
+    if (brandCore(hit.name) !== brandCore(x.name)) (hit.diff = hit.diff || []).push('name');
+    const lat = s => (String(s || '').match(/[A-Za-z]/g) || []).length;
+    if (lat(x.name) > lat(hit.name)) hit.name = x.name;
+  }
+  /* ★ دمج القارئَين سطراً بسطر: الاسم المجرَّد + الجرعة + الشكل تحسم التطابق، وكل اختلاف يبقى موسوماً للمراجعة */
+  function mergeReads(books) {
+    const out = { supplier: '', listNum: '', items: [], readers: books.map(b => b.tag) };
+    const sup = books.map(b => b.out.supplier).filter(Boolean);
+    const ln = books.map(b => b.out.listNum).filter(Boolean);
+    if (sup.length) { const m = majority(sup, false); out.supplier = String(m ? m.v : sup[0]); }
+    if (ln.length) { const m = majority(ln, false); out.listNum = String(m ? m.v : ln[0]); }
+    const two = books.length > 1;
+    const merged = [];
+    books.forEach(b => {
+      (b.out.items || []).forEach(x => {
+        const hit = merged.find(mg => sameLine(mg, x));
+        if (hit) foldInto(hit, x, b.tag);
+        else {
+          const c = Object.assign({}, x, { readers: [b.tag], src: {}, diff: [], solo: two });
+          c.src[b.tag] = x;
+          merged.push(c);
+        }
+      });
+    });
+    merged.forEach(it => { it.solo = two && it.readers.length < 2; it.dose = itDose(it); out.items.push(it); });
+    return out;
+  }
+  /* ★ القارئان معاً: جمناي أساسي والثاني من مفاتيحك — أول نتيجة تكفي والثاني يُنتظر 12 ثانية فقط.
+     المفاتيح تُقرأ مرة واحدة في الأعلى وتُمرَّر هنا، فلا ينتظر الماسح مركز المفاتيح مرتين في المحاولة */
+  async function readBoth(pic, signal, budgetMs, pre) {
+    await loadCfg();
+    const g = +budgetMs || 90000;
+    const gem = (pre && pre.gem) || await entries('gemini');
+    const sec = (pre && pre.sec) || (cfg.dual ? await secEntries() : []);
+    const jobs = [];
+    if (gem.length) jobs.push({ tag: 'Gemini', run: () => gemRun(pic, PROMPT, signal, g, { gem }) });
+    if (cfg.dual && sec.length) jobs.push({ tag: PROV_LAB[sec[0].provider] || sec[0].provider, soft: true, run: () => otherRun(pic, PROMPT, signal, Math.min(g, 60000), { sec }) });
+    if (!jobs.length) throw new Error(mutedNotes().length
+      ? `${mutedNotes()[0]} — ولا يوجد مفتاح Gemini: أضفه من الإعدادات ← مفاتيح الذكاء الاصطناعي`
+      : 'لا مفتاح قراءة — أضف مفتاح Gemini من: الإعدادات ← مفاتيح الذكاء الاصطناعي');
+    const books = [], fails = [], notes = [];
+    let done = 0;
+    const pokes = [];
+    const collect = e => { if (e && e.notes) e.notes.forEach(n => { if (!notes.includes(n)) notes.push(n); }); };
+    const track = jobs.map(j => Promise.resolve().then(j.run).then(
+      text => { try { books.push({ tag: j.tag, out: parseText(text) }); } catch (e) { collect(e); fails.push({ soft: !!j.soft, msg: `${j.tag}: ${(e && e.message) || e}` }); } },
+      e => { collect(e); fails.push({ soft: !!j.soft, msg: `${j.tag}: ${e && e.cancelled ? 'أُلغيت القراءة' : ((e && e.message) || e)}` }); }
+    ).then(() => { done++; pokes.forEach(f => f()); }, () => { done++; pokes.forEach(f => f()); }));
+    const all = Promise.allSettled(track);
+    await new Promise(res => {
+      const check = () => { if (books.length || done >= jobs.length) res(); };
+      pokes.push(check); check();
+    });
+    if (done < jobs.length) await Promise.race([all, sleep(12000)]);
+    if (!books.length) {
+      const hard = fails.filter(f => !f.soft).map(f => f.msg);
+      const why = (hard.length ? hard : fails.map(f => f.msg)).join(' ║ ') || 'تعذّر الاتصال بخدمة القراءة';
+      const er = new Error(why);
+      er.slow = /مهلة|انتهت المهلة/.test(why); er.noModel = /404/.test(why); er.notes = notes;
+      throw er;
+    }
+    const merged = mergeReads(books);
+    merged.fails = fails.map(f => f.msg);
+    merged.notes = notes.concat(mutedNotes());
+    return merged;
+  }
+  /* ═══ جولة تدقيق ثانية على الأسطر المريبة فقط ═══ */
+  const VP = `You are re-checking SPECIFIC lines of the attached Iraqi pharmacy invoice. A previous OCR may have mis-read them.
+For each line below look at the printed paper again very carefully (zoom the digits) and return the CORRECT values.
+Return ONLY JSON: {"items":[{"idx":0,"seen":true,"name":"","sci":"","dose_value":"","dose_unit":"","form":"","expiry":"","company":"","quantity":0,"bonus_qty":0,"unit_price":0,"total":0}]}
+- "idx" must be exactly the idx given for that line.
+- seen:false ONLY when that product line is NOT really printed on the sheet (then use "" and 0 for every other field).
+- name: Latin trade brand only (no strength, no form, no company). quantity = PAID pieces only, bonus_qty = free pieces.
+- If the printed value equals the given one, return it unchanged. Never invent a product.`;
+  function uncertainIdx(list) {
+    const out = [];
+    list.forEach((it, i) => { if (it.solo || (it.diff || []).length || it.conf === 'ask') out.push(i); });
+    return out.slice(0, 24);
+  }
+  async function verifyUncertain(items, idxs, pic, signal, budgetMs) {
+    const lines = idxs.map(i => {
+      const it = items[i];
+      return `idx=${i} name="${it.name}" sci="${it.sci || ''}" dose="${itDose(it)}" form="${it.form || ''}" expiry="${it.expiry || ''}" company="${it.company || ''}" qty=${+it.qty || 0} bonus=${+it.bonusQty || 0} price=${+it.price || 0}`;
+    }).join('\n');
+    const prompt = VP + '\n' + lines;
+    const ms = Math.max(15000, Math.min(+budgetMs || 40000, 40000));
+    const jobs = [];
+    if ((await entries('gemini')).length) jobs.push(gemRun(pic, prompt, signal, ms).catch(e => { if (e && e.cancelled) throw e; return ''; }));
+    if (cfg.dual && !grokDead()) jobs.push(otherRun(pic, prompt, signal, ms).catch(e => { if (e && e.cancelled) throw e; return ''; }));
+    if (!jobs.length) return;
+    const texts = await Promise.all(jobs);
+    const votes = Object.create(null);
+    texts.forEach(t => {
+      const s = String(t || '');
+      if (!s.trim()) return;
+      const a = s.indexOf('{'), b = s.lastIndexOf('}');
+      if (a < 0 || b <= a) return;
+      let obj = null;
+      try { obj = JSON.parse(s.slice(a, b + 1)); } catch (_) { return; }
+      (obj.items || []).forEach(x => {
+        const i = +x.idx;
+        if (!Number.isInteger(i) || !items[i]) return;
+        const v = votes[i] = votes[i] || Object.create(null);
+        Object.keys(x).forEach(k => { if (k === 'idx') return; (v[k] = v[k] || []).push(x[k]); });
+      });
+    });
+    const NUM = { qty: 'quantity', price: 'unit_price', total: 'total', bonusQty: 'bonus_qty' };
+    const TXT = { name: 'name', sci: 'sci', form: 'form', expiry: 'expiry', company: 'company' };
+    Object.keys(votes).forEach(ks => {
+      const it = items[+ks], v = votes[ks];
+      const seen = (v.seen || []).map(x => x === false || x === 'false' || x === 0);
+      if (seen.length >= 2 && seen.every(Boolean)) { it.dropped = true; return; }
+      const apply = (field, key, numeric) => {
+        const raw = (v[key] || []).map(x => x == null ? '' : String(x).trim()).filter(s2 => s2 && !(numeric && +s2 <= 0));
+        if (!raw.length) return;
+        const base = numeric ? (+it[field] || 0) : String(it[field] || '').trim();
+        const all = numeric ? [+base, ...raw.map(x => +x || 0)].filter(n2 => n2 > 0) : [base, ...raw].filter(Boolean);
+        const w = majority(all, numeric);
+        if (!w) return;
+        if (!w.agree) { it.disputed = true; return; }
+        const win = numeric ? (+w.v || 0) : String(w.v).trim();
+        if (win && win !== base) { it[field] = win; (it.checked = it.checked || []).push(field); }
+      };
+      Object.keys(NUM).forEach(f => apply(f, NUM[f], true));
+      Object.keys(TXT).forEach(f => apply(f, TXT[f], false));
+      const dv = (v.dose_value || []).map(x => String(x == null ? '' : x).replace(/[^\d.]/g, '')).filter(Boolean);
+      if (dv.length) {
+        const w = majority([String(it.doseV || ''), ...dv].filter(Boolean), true);
+        if (w && w.agree && String(w.v) !== String(it.doseV)) { it.doseV = String(w.v); it.dose = itDose(it); (it.checked = it.checked || []).push('dose'); }
+      }
+      const du = (v.dose_unit || []).map(x => String(x == null ? '' : x).replace(/[^\w/%+-]/g, '')).filter(Boolean);
+      if (du.length) {
+        const w = majority([String(it.doseU || ''), ...du].filter(Boolean), false);
+        if (w && w.agree && String(w.v) !== String(it.doseU)) { it.doseU = String(w.v); it.dose = itDose(it); (it.checked = it.checked || []).push('dose'); }
+      }
+    });
+    for (let i = items.length - 1; i >= 0; i--) if (items[i].dropped) items.splice(i, 1);
   }
 
   /* ★ صورة واحدة تكفي للغرضين: تقرأها Gemini وتُحفظ «نسخة ورقية» للقائمة —
@@ -351,20 +1228,45 @@ Output must start with { and end with } and nothing else.`;
       img.src = url;
     });
   }
-  function parseItems(data) {
-    const c0 = data && data.candidates && data.candidates[0];
-    let text = (c0 && c0.content && c0.content.parts && c0.content.parts[0] && c0.content.parts[0].text) || '';
-    text = text.replace(/```json|```/g, '').trim();
-    const s = text.indexOf('{'), e = text.lastIndexOf('}');
-    let obj = null;
-    if (s >= 0 && e >= 0) { try { obj = JSON.parse(text.slice(s, e + 1)); } catch (_) {} }
-    if (!obj) { /* احتياط: بعض الردود مصفوفة مجرّدة */
-      const as = text.indexOf('['), ae = text.lastIndexOf(']');
-      if (as >= 0 && ae >= 0) obj = { supplier: '', items: JSON.parse(text.slice(as, ae + 1)) };
-      else throw new Error('تعذّر استخراج بيانات من الصورة');
+  /* ★ نص القارئ (Gemini أو Grok) → نفس بنية الأسطر، فتُقارَن القراءتان سطرًا بسطر */
+  /* ★ الردّ المقصوص يُستعاد منه ما كُتب كاملاً: حدّ التوكنز يقطع الإجابة أحياناً في منتصف آخر سطر،
+     وكان JSON.parse يرفض الردّ كله برسالة «تعذّر استخراج بيانات من الصورة» — فتفشل فاتورة طويلة
+     وتنجح النسخة الأخف منها. هنا يُقرأ كل سطر مغلق قوسه وحده، والمقطوع في آخره يُترك بسلام */
+  function jsonObjects(s) {
+    const out = [];
+    let depth = 0, start = -1, inStr = false, es = false;
+    for (let i = 0; i < s.length; i++) {
+      const ch = s[i];
+      if (inStr) { if (es) es = false; else if (ch === '\\') es = true; else if (ch === '"') inStr = false; continue; }
+      if (ch === '"') { inStr = true; continue; }
+      if (ch === '{') { if (depth === 0) start = i; depth++; continue; }
+      if (ch === '}') { if (!depth) continue; depth--; if (depth === 0 && start >= 0) { out.push(s.slice(start, i + 1)); start = -1; } }
     }
+    return out;
+  }
+  function parseText(text) {
+    let raw = String(text || '').replace(/```json|```/g, '').trim();
+    let obj = null;
+    const s = raw.indexOf('{'), e = raw.lastIndexOf('}');
+    if (s >= 0 && e > s) { try { obj = JSON.parse(raw.slice(s, e + 1)); } catch (_) { obj = null; } }
+    if (!obj) { /* احتياط: بعض الردود مصفوفة مجرّدة */
+      const as = raw.indexOf('['), ae = raw.lastIndexOf(']');
+      if (as >= 0 && ae > as) { try { obj = { supplier: '', items: JSON.parse(raw.slice(as, ae + 1)) }; } catch (_) { obj = null; } }
+    }
+    if (!obj) { /* ★ لم يكتمل الجسون: أسطر الأسطح المغلقة وحدها، والرأس من النص الخام */
+      const ab = raw.indexOf('[');
+      const body = ab >= 0 ? raw.slice(ab + 1) : raw;
+      const got = jsonObjects(body).map(x => { try { return JSON.parse(x); } catch (_) { return null; } }).filter(x => x && typeof x === 'object');
+      if (got.length) obj = {
+        supplier: String((/"supplier"\s*:\s*"([^"]*)"/.exec(raw) || [])[1] || ''),
+        list_no: String((/"(?:list_no|listNo|list_num)"\s*:\s*"([^"]*)"/.exec(raw) || [])[1] || ''),
+        items: got,
+      };
+    }
+    if (!obj) throw new Error('تعذّر استخراج بيانات من الصورة');
     /* ★ الجرعة تُخزَّن رقماً + وحدة (نفس خانة «الجرعة» في صفحة الصنف): «850» + «mg» */
-    const items = (obj.items || []).map(x => {
+    const items = (Array.isArray(obj.items) ? obj.items : []).map(x => {
+      x = (x && typeof x === 'object') ? x : {};
       let dv = String(x.dose_value != null ? x.dose_value : (x.doseValue != null ? x.doseValue : '')).trim();
       let du = String(x.dose_unit != null ? x.dose_unit : (x.doseUnit != null ? x.doseUnit : '')).trim();
       if (!dv && !du) {
@@ -392,6 +1294,16 @@ Output must start with { and end with } and nothing else.`;
   }
 
   /* ★ البونص يرجع إلى سطر الشراء: صف مجاني بلا سعر أو «10+1» → سطر واحد في القائمة فقط */
+  /* ★ البونص يعود إلى سطر الشراء نفسه — لا إلى أي سطر بنفس البراند:
+     بونص «غلوكوفاج 500» لا يُلصَق بشراء «غلوكوفاج 1000»، وإلا ضاع سطر من الورقة */
+  function bonusParent(free, paid) {
+    const a = brandCore(free.bonusOn || free.name), b = brandCore(paid.name);
+    if (!a || !b || !(a === b || a.includes(b) || b.includes(a))) return false;
+    const da = doseList([free.name, itDose(free)].join(' ')), db = doseList([paid.name, itDose(paid)].join(' '));
+    if (da.length && db.length && !sameDose(da, db)) return false;
+    const ma = modSet([free.name, itDose(free)].join(' ')), mb = modSet([paid.name, itDose(paid)].join(' '));
+    return !(ma.size !== mb.size || [...ma].some(m => !mb.has(m)));
+  }
   function mergeBonus(list) {
     const out = [];
     const paid = list.filter(it => (+it.price || 0) > 0 || (+it.total || 0) > 0);
@@ -401,13 +1313,9 @@ Output must start with { and end with } and nothing else.`;
       const noCost = !(+it.price > 0) && !(+it.total > 0);
       const worded = /(?:\b(?:bonus|free|gift|offer)\b|هدية|مجاني|مجانا|بونص)/i.test(`${it.name} ${it.bonusOn}`);
       if (!free && !noCost) { out.push(it); return; }
-      const key = brandCore(it.bonusOn || it.name);
-      const parent = paid.find(p => {
-        if (p === it || p.folded) return false;
-        const c = brandCore(p.name);
-        return !!c && !!key && (c === key || c.includes(key) || key.includes(c));
-      });
-      if (parent && (free > 0 || worded || it.bonusOn)) {
+      const parent = paid.find(p => p !== it && !p.folded && bonusParent(it, p));
+      /* سطر بسعرٍ مقروء وكمية شراء ليس بونص — يبقى سطراً مستقلاً ولو شارك أباه الاسم والجرعة */
+      if (parent && (free > 0 || worded || it.bonusOn || !(+it.qty > 0))) {
         parent.bonusQty = free + Math.max(0, +it.qty || 0) + Math.max(0, +parent.bonusQty || 0);
         if (!parent.expiry && it.expiry) parent.expiry = it.expiry;
         if (!parent.company && it.company) parent.company = it.company;
@@ -432,7 +1340,7 @@ Output must start with { and end with } and nothing else.`;
     }, []);
   }
 
-  function mount(rootEl, { getKey, onImport }) {
+  function mount(rootEl, { onImport }) {
     let items = [], supplier = '', listNum = '', lastImage = '';   // supplier + listNum من رأس الورقة — يملآن قائمة الشراء تلقائياً
     rootEl.innerHTML = '';
 
@@ -461,7 +1369,8 @@ Output must start with { and end with } and nothing else.`;
       let ref = null, stopped = false, seen = false, chain = Promise.resolve();
       const gone = () => { if (rootEl.isConnected) seen = true; return seen && !rootEl.isConnected; };
       const wait = ms => new Promise(r => setTimeout(r, ms));
-      const stop = () => { stopped = true; if (ref) { try { ref.off(); } catch (_) {} ref = null; } };
+      /* ★ إغلاق التبويب يُسقط القراءة الجارية: كانت تبقى تحرق المهلة والرصيد وتكتب في صفحة ميتة */
+      const stop = () => { stopped = true; try { abortcur(); } catch (_) {} if (ref) { try { ref.off(); } catch (_) {} ref = null; } };
       window._scanInboxOff = stop;
       const toFile = dataUrl => {
         const m = /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl || '');
@@ -496,42 +1405,138 @@ Output must start with { and end with } and nothing else.`;
       })();
     })();
 
+    /* ★ قراءة واحدة في نفس اللحظة: كانت المحاولة الثانية تُطلق والأولى لم تنتهِ، فتتزاحم قراءتان
+       على المهلة والرصيد نفسهما ولا تكفي واحدة — والثالثة تنجح لأن السابقتين انتهتا أصلاً */
+    let cur = null, token = 0;
+    const newToken = () => ++token;
+    const isNow = t => t === token && stage.isConnected;
+    const abortCur = () => { const c = cur; cur = null; if (c) { try { c.ctl.abort(); } catch (_) {} } };
+
     async function handle(file) {
-      const key = getKey();
-      if (!key) {
-        stage.innerHTML = `<div class="readonly-banner" style="margin-top:4px"><b>مفتاح Gemini غير موجود</b> — أدخله من: الإعدادات ← الماسح الذكي</div>`;
+      await loadCfg();
+      abortCur();
+      const my = newToken();
+      stage.innerHTML = `<div class="readonly-banner" style="margin-top:4px">جارٍ فحص الصورة والمفاتيح…</div>`;
+      const gem = await entries('gemini');
+      const sec = cfg.dual ? await secEntries() : [];
+      if (!isNow(my)) return;
+      if (!gem.length && !sec.length) {
+        stage.innerHTML = `<div class="readonly-banner" style="border-color:var(--red-soft);background:var(--red-ghost);color:var(--red)">
+          <b>الصورة مقبولة، لكن لا يوجد مفتاح قراءة جاهز</b> — ضعه في: الإعدادات ← مفاتيح الذكاء الاصطناعي (نفس المفاتيح تُستعمل في الماسح والإدخال السريع والموسوعة).
+          <br>عدد المفاتيح المسجّلة عندك الآن: <b>${(typeof AIHub !== 'undefined' && AIHub.count) ? AIHub.count() : 0}</b> — والمفتاح الموسوم «مرفوض» يُجرَّب على أي حال بعد المفاتيح الحيّة، فلا تحجبُه تصفيراً ولا تعطيلاً.</div>`;
+        stage.append(h('div', { style: { display: 'flex', gap: '10px', marginTop: '10px', flexWrap: 'wrap' } },
+          h('button', { class: 'btn b', onclick: () => {
+            try {
+              const t = (typeof tabs === 'undefined' ? [] : tabs).find(x => x.type === 'settings');
+              if (t) { t.state.section = 'ai'; renderTabContent(t); activateTab(t.id); }
+              else openTab('settings', { state: { section: 'ai' } });
+            } catch (_) { toast('افتح الإعدادات ثم قسم «مفاتيح الذكاء الاصطناعي»', 'b'); }
+          } }, h('span', { html: icon('lock') }), 'مفاتيح الذكاء الاصطناعي'),
+          h('button', { class: 'btn n', onclick: () => { stage.innerHTML = ''; fileInp.value = ''; } }, 'إلغاء')));
         return;
       }
       const pic = await prepImage(file);
+      if (!isNow(my)) return;
       if (!pic) { stage.innerHTML = `<div class="readonly-banner"><b>تعذّر فتح ملف الصورة</b></div>`; return; }
-      const { dataUrl, base64, mime } = pic;
+      lastImage = pic.dataUrl;
+      run(pic, { gem, sec });
+    }
+
+    /* ★ القراءة الفعلية: مهلة كلية واحدة، ميزانية محسوبة على قدر النموذج، والدليل على المفتاح ونموذجِه */
+    async function run(pic, pre) {
+      await loadCfg();
+      abortCur();
+      const my = newToken();
+      const gem = (pre && pre.gem) || await entries('gemini');
+      const sec = (pre && pre.sec) || (cfg.dual ? await secEntries() : []);
+      if (!isNow(my)) return;
+      const both = !!(gem.length && sec.length);
+      const LIMIT = 110000;
+      const t0 = Date.now();
+      const left = () => Math.max(0, LIMIT - (Date.now() - t0));
+      const who = [gem.length ? 'Gemini' : '', sec.length ? (PROV_LAB[sec[0].provider] || sec[0].provider) : ''].filter(Boolean).join('  ✕  ') || 'الذكاء';
+      const ctl = new AbortController();
+      cur = { ctl, my };
+      let secs = 0, notes = [];
+      const tick = setInterval(() => {
+        secs++;
+        const t = stage.querySelector('#scTime');
+        if (t) t.textContent = secs <= 20 ? `مرّت ${secs} ثانية…`
+          : secs <= 55 ? `مرّت ${secs} ثانية — النموذج يقرأ، قليلاً من الصبر`
+          : `مرّت ${secs} ثانية — إن طالت اضغط «إلغاء» ثم «إعادة المحاولة بنفس الصورة»`;
+      }, 1000);
+      const stop = setTimeout(() => { try { ctl.abort(); } catch (_) {} }, LIMIT);
       stage.innerHTML = `
         <div style="display:flex;gap:18px;flex-wrap:wrap">
-          <img class="scan-preview" src="${dataUrl}">
+          <img class="scan-preview" src="${pic.dataUrl}">
           <div style="flex:1;min-width:260px;display:flex;flex-direction:column;gap:12px;justify-content:center">
             <div class="spinner"></div>
-            <div style="text-align:center;font-weight:800;color:var(--muted)">Gemini يقرأ الفاتورة ويطابقها مع مخزنك…<br>عادةً 3–8 ثوانٍ</div>
+            <div id="scMsg" style="text-align:center;font-weight:800;color:var(--muted)">${esc(who)} يقرأ الفاتورة${both ? ' (قارئان في نفس اللحظة)' : ''} ثم يطابقها مع مخزنك…<br><span id="scTime" dir="ltr">تم رفع الصورة — جارٍ القراءة…</span></div>
+            <div style="display:flex;justify-content:center"><button id="scCancel" class="btn n">إلغاء</button></div>
           </div>
         </div>`;
+      const cb = stage.querySelector('#scCancel');
+      if (cb) cb.onclick = () => { try { ctl.abort(); } catch (_) {} };
+      const say = t => { if (!isNow(my)) return; const n = stage.querySelector('#scMsg'); if (n) n.innerHTML = t; };
       try {
-        const data = await callGemini(base64, mime, key);
-        const parsed = parseItems(data);
-        /* ★ رأس الورقة: المذخر ورقم القائمة هما ما سيُملاه الماسح في قائمة الشراء — قابلان للتصحيح في الجدول */
-        supplier = parsed.supplier; listNum = parsed.listNum;
-        /* ★ بالترتيب: ترجمة اسم المذخر/الشركة → دمج البونص في سطر شرائه → مطابقة بمرحلتين على الاسم التجاري */
-        parsed.items.forEach(it => { it.company = resolveCompany(it.company); });
-        items = mergeBonus(parsed.items);
+        const res = await readBoth(pic, ctl.signal, cfg.verify ? Math.min(left(), 70000) : left(), { gem, sec });
+        if (!isNow(my)) return;
+        notes = res.notes || [];
+        say('تحليل الأسماء ومطابقتها مع مخزنك…');
+        supplier = res.supplier; listNum = res.listNum;
+        res.items.forEach(it => { it.company = resolveCompany(it.company); });
+        items = mergeBonus(res.items);
         items.forEach(it => autoLink(it));
-        lastImage = dataUrl;
+        if (cfg.verify) {
+          const un = uncertainIdx(items);
+          if (un.length && left() > 30000) {
+            say(`تدقيق ثانٍ على ${un.length} من الأسطر المريبة (${esc(res.readers.join(' + '))})…`);
+            try { await verifyUncertain(items, un, pic, ctl.signal, Math.max(15000, left() - 10000)); } catch (e) { if (e && e.cancelled) throw e; }
+            items.forEach(it => autoLink(it));
+          } else if (un.length) {
+            say(`الوقت كاد ينتهي — تجاوزت التدقيق (${un.length} سطراً تحتاج مراجعتك)…`);
+          }
+        }
         if (!items.length) throw new Error('لم يُعثر على مواد في الفاتورة');
-        drawTable(dataUrl);
+        drawTable(pic.dataUrl, res);
       } catch (e) {
+        if (!isNow(my)) return;
+        const cancelled = !!(e && e.cancelled) || ctl.signal.aborted;
+        const em = String((e && e.message) || '');
+        const slow = !!(e && e.slow) || /مهلة/.test(em);
+        const dead = !!(e && e.noModel) || /\(404\)/.test(em);
+        const noKey = /لا مفتاح|لا يوجد مفتاح/.test(em);
+        const msg = em.slice(0, 300);
+        const seen = (e && e.notes) || [];
+        seen.forEach(n => { if (!notes.includes(n)) notes.push(n); });
         stage.innerHTML = `<div class="readonly-banner" style="border-color:var(--red-soft);background:var(--red-ghost);color:var(--red)">
-          <b>فشلت القراءة:</b> <span style="direction:ltr;unicode-bidi:plaintext;display:inline-block">${esc((e && e.message) || e)}</span><br>جرّب صورة أوضح وبإضاءة جيدة.</div>`;
+          <b>${cancelled ? 'أُلغيت القراءة بعد ' + secs + ' ثانية' : 'فشلت القراءة:'}</b> <span style="direction:ltr;unicode-bidi:plaintext;display:inline-block">${esc(msg)}</span><br>
+          ${cancelled ? 'إن كانت الصورة واضحة جرّب «إعادة المحاولة بنفس الصورة».' : 'الصورة محفوظة عندك — جرّب «إعادة المحاولة»: النموذج الذي تعثّر الآن يُترك ويعمل مكانه التالي، فلا تُعاد نفس الغلطة.'}
+          ${notes.length ? '<br><b>ملاحظة:</b> ' + esc(notes.join(' — ')) : ''}
+          ${noKey ? '<br><b>السبب:</b> لا يوجد مفتاح Gemini — ضعه من: الإعدادات ← مفاتيح الذكاء الاصطناعي (يُستعمل في الموسوعة والماسح والإدخال السريع معاً).'
+          : dead ? '<br><b>السبب:</b> النموذج غير متاح لمفتاحك (404) — سُحب من قائمة هذا المفتاح ثلاث ساعات، وبقية نماذج مفتاحك تعمل.'
+          : slow ? '<br><b>الحل:</b> النماذج التي جُرِّبت كانت بطيئة هذه المرة — تُترك خمس دقائق من نفسها. اضغط «إعادة المحاولة بنفس الصورة» أو عطّل «قارئان معاً» مؤقتاً.'
+          : (both ? '<br>ولو تكرّر الخطأ: اضغط «إعادة المحاولة بنفس الصورة» — القارئ الثاني لا يُنتظر مرتين.'
+            : '<br>ولأقصى دقة: أضف مفتاح Groq أو Grok في صفحة المفاتيح ليقرأ مع Gemini قارئٌ ثانٍ وتُحسم الخلافات.')}</div>`;
+        stage.append(h('div', { style: { display: 'flex', gap: '10px', marginTop: '10px', flexWrap: 'wrap' } },
+          h('button', { class: 'btn g', onclick: () => run(pic, { gem, sec }) }, h('span', { html: icon('refresh') }), 'إعادة المحاولة بنفس الصورة'),
+          h('button', { class: 'btn b', onclick: () => {
+            try {
+              const t = (typeof tabs === 'undefined' ? [] : tabs).find(x => x.type === 'settings');
+              if (t) { t.state.section = 'ai'; renderTabContent(t); activateTab(t.id); }
+              else openTab('settings', { state: { section: 'ai' } });
+            } catch (_) { toast('افتح الإعدادات ثم قسم «مفاتيح الذكاء الاصطناعي»', 'b'); }
+          } }, h('span', { html: icon('lock') }), 'مفاتيح الذكاء الاصطناعي'),
+          h('button', { class: 'btn n', onclick: () => { abortCur(); items = []; supplier = ''; listNum = ''; lastImage = ''; stage.innerHTML = ''; fileInp.value = ''; } }, 'صورة أخرى')));
+      } finally {
+        clearInterval(tick);
+        clearTimeout(stop);
+        if (cur && cur.my === my) cur = null;
+        try { ctl.abort(); } catch (_) {}
       }
     }
 
-        function drawTable(imgUrl) {
+        function drawTable(imgUrl, scan) {
       stage.innerHTML = '';
       const wrap = document.createElement('div');
       wrap.style.display = 'flex'; wrap.style.flexDirection = 'column'; wrap.style.gap = '14px';
@@ -540,13 +1545,14 @@ Output must start with { and end with } and nothing else.`;
       const matched = items.filter(it => it.productId && !it.forceNew).length;
       const fresh = items.length - matched;
       const bLines = items.filter(it => (+it.bonusQty || 0) > 0).length;
+      const askN = items.filter(it => !it.productId && (it.conf === 'ask' || (it.alts || []).length > 1)).length;
       const head = document.createElement('div');
       head.style.cssText = 'display:flex;align-items:center;gap:12px;flex-wrap:wrap';
       head.innerHTML = `<span class="badge g">${items.length} مادة</span>
         <span class="badge b">مطابقة للمخزن: ${matched}</span>
-        ${fresh ? `<span class="badge amber">جديدة: ${fresh}</span>` : ''}
-        ${bLines ? `<span class="badge n">سطور فيها بونص: ${bLines}</span>` : ''}
-        <span style="font-weight:700;color:var(--muted);font-size:12.5px">البحث أولاً بالاسم التجاري، ثم الشركة والجرعة والشكل تحسم — ✓ متطابق و✕ مختلف</span>`;
+        ${fresh ? `<span class="badge n">جديدة: ${fresh}</span>` : ''}
+        ${askN ? `<span class="badge amber">تحتاج اختياراً: ${askN}</span>` : ''}
+        ${bLines ? `<span class="badge n">سطور فيها بونص: ${bLines}</span>` : ''}`;
 
       /* ★ رأس الورقة كما قرأه الذكاء: المذخر ورقم القائمة — يصحّحهما هنا إن شاء، ويُملآن قائمة الشراء لحظة الاستيراد */
       const supI = h('input', { value: supplier, placeholder: 'اسم المذخر كما هو مطبوع فوق الورقة' });
@@ -559,99 +1565,203 @@ Output must start with { and end with } and nothing else.`;
         h('span', {}, 'مقروءان من أعلى الصورة — يُنقلان تلقائياً إلى قائمة الشراء عند «استيراد إلى قائمة الشراء»'));
 
       const tbl = document.createElement('table');
-      tbl.className = 'tbl editable-table';
-      tbl.innerHTML = `<thead><tr><th>ت</th><th>اسم العلاج (إنكليزي LTR)</th><th>الجرعة</th><th>الشكل</th><th>الإكسباير</th><th>الشركة</th><th>الكمية</th><th>السعر المفرد</th><th>المجموع</th><th>الحالة</th><th></th></tr></thead>`;
+      tbl.className = 'tbl editable-table sc-tbl';
+      tbl.innerHTML = `<thead><tr><th>ت</th><th>المادة — الاسم التجاري</th><th>الكمية</th><th>سعر الوحدة</th><th>المجموع</th><th>المطابقة</th><th></th></tr></thead>`;
       const tbody = document.createElement('tbody');
 
-      /* علامة ✓/✕ لكل حقل حسمته المطابقة — الجرعة أو الشكل المختلف يرفض الصنف */
-      const chipsOf = mk => {
-        const one = (lab, v) => v === null || v === undefined || !mk ? '' : `<i class="sc-chip ${v ? 'ok' : 'no'}">${v ? '✓' : '✕'}${lab}</i>`;
-        return `<span class="sc-chips">${one('الجرعة', mk && mk.dose)}${one('الشكل', mk && mk.form)}${one('الشركة', mk && mk.company)}</span>`;
-      };
+      /* المطابقة تختار بصمت — لا علامات حقول ولا ملاحظات تدقيق */
+      const CHEV = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>`;
+      const TRASH = `<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2m3 0v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/></svg>`;
+      const f = (lab, ...nodes) => h('div', { class: 'sc-f' }, h('span', {}, lab), ...nodes);
+      const inp = (key, attrs) => { const e = h('input', Object.assign({ 'data-f': key }, attrs || {})); return e; };
 
       items.forEach((it, i) => {
+        /* الصنف الموجود: إن لم تقرأ الفاتورة سعراً يُملأ من سعر الشراء الحالي لوحدته — لا صفر في قائمة الشراء */
+        const p0 = (!it.forceNew && it.productId) ? findProd(it.productId) : null;
+        if (p0 && !(+it.price > 0)) it.price = Math.round(costPerUnit(p0, unitIdxOf(it, p0)) * 100) / 100;
         const u = String(it.doseU || '');
         const opts = (u && !D_UNITS.includes(u) ? [u, ...D_UNITS] : D_UNITS)
           .map(x => `<option value="${esc(x)}"${x === u ? ' selected' : ''}>${esc(x)}</option>`).join('');
+
+        /* ★ السطر الرئيسي مكبّر: الاسم والعدد والسعر والمجموع والمطابقة فقط.
+           بقية الحقول والتعبئة خلف السهم — فلا تُحشر خانتان في عرض مليمتر ولا يضيع السطر بين التفاصيل */
         const tr = document.createElement('tr');
         tr.innerHTML = `
           <td class="td-seq">${i + 1}</td>
-          <td style="min-width:190px"><input data-f="name" dir="ltr" value="${esc(it.name)}">
-            <input data-f="sci" dir="ltr" placeholder="الاسم العلمي (إن كتبه المذخر)" style="margin-top:4px;font-size:11.5px;color:var(--muted)" value="${esc(it.sci || '')}"></td>
-          <td style="width:132px"><div class="sc-dose"><input data-f="doseV" dir="ltr" inputmode="decimal" placeholder="850" value="${esc(it.doseV || '')}">
-            <select data-f="doseU" dir="ltr">${opts}</select></div></td>
-          <td style="width:74px"><input data-f="form" dir="ltr" value="${esc(it.form || '')}"></td>
-          <td style="width:88px"><input data-f="expiry" dir="ltr" placeholder="YYYY-MM" value="${esc(normExpiry(it.expiry) || it.expiry || '')}"></td>
-          <td style="width:150px"><input data-f="company" value="${esc(it.company || '')}"></td>
-          <td style="width:80px"><input data-f="qty" type="number" value="${it.qty}"></td>
-          <td style="width:100px"><input data-f="price" type="number" value="${it.price}"></td>
+          <td style="min-width:250px"><input class="sc-name" data-f="name" dir="ltr" value="${esc(it.name)}"><div class="sc-sum"></div></td>
+          <td style="width:96px"><input class="sc-num" data-f="qty" type="number" min="0" step="1" dir="ltr" value="${it.qty}"></td>
+          <td style="width:126px"><input class="sc-num" data-f="price" type="number" min="0" dir="ltr" value="${it.price}"><div class="sc-hint"></div></td>
           <td class="td-num td-total">${(it.qty * it.price || it.total).toLocaleString('en-US')}</td>
-          <td class="td-match"><div class="sc-chips-box"></div>
-            <label class="sc-bonus" title="عدد مجاني على هذا الشراء — يُسجَّل في دفتر البونص ولا يُضاف لعدد الشراء">بونص
-              <input data-f="bonusQty" type="number" min="0" step="1" dir="ltr" value="${+it.bonusQty || 0}"></label></td>
-          <td><button class="icon-btn del" title="حذف السطر"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2m3 0v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/></svg></button></td>`;
+          <td class="td-match"><div class="sc-chips-box"></div></td>
+          <td class="sc-acts"><button class="sc-open" title="تفاصيل المادة والتعبئة">${CHEV}</button><button class="icon-btn del" title="حذف السطر">${TRASH}</button></td>`;
 
-        const chipsTd = tr.querySelector('.sc-chips-box');
-        /* خلية الحالة: الصنف المختار + علاماته + زرا التصحيح — و«عدّل الاختيار» عندما تتشابه أكثر من مادة */
-        const paintMatch = () => {
-          const m = (!it.forceNew && it.productId) ? findProd(it.productId) : null;
-          chipsTd.innerHTML = '';
-          const box = document.createElement('div');
-          box.style.cssText = 'display:flex;gap:6px;align-items:center;flex-wrap:wrap';
-          if (m) {
-            const b = document.createElement('span'); b.className = 'badge g'; b.textContent = 'موجود: ' + m.brandName;
-            const bn = document.createElement('button');
-            bn.className = 'mini-btn red'; bn.style.cssText = 'flex:none;padding:5px 9px;font-size:11px';
-            bn.textContent = 'ليس هو — أنشئ جديد';
-            bn.onclick = () => { it.forceNew = true; it.productId = null; it.manual = false; drawTable(imgUrl); };
-            box.append(b);
-            if ((it.alts || []).length > 1) {
-              const ba = document.createElement('button');
-              ba.className = 'mini-btn blue'; ba.style.cssText = 'flex:none;padding:5px 9px;font-size:11px';
-              ba.textContent = `عدّل الاختيار (${it.alts.length})`;
-              ba.onclick = () => openPickProduct(it, () => { it.manual = true; drawTable(imgUrl); });
-              box.append(ba);
-            }
-            box.append(bn);
-            const cg = document.createElement('span'); cg.innerHTML = chipsOf(it.marks);
-            chipsTd.append(box, cg);
+        const det = document.createElement('tr');
+        det.className = 'sc-det';
+        det.append(h('td', { colSpan: 7 }));
+
+        const nameEl = tr.querySelector('[data-f=name]'), sumEl = tr.querySelector('.sc-sum');
+        const hintEl = tr.querySelector('.sc-hint'), chipsTd = tr.querySelector('.sc-chips-box');
+        const arrow = tr.querySelector('.sc-open'), totalEl = tr.children[4];
+
+        const prod = () => (!it.forceNew && it.productId) ? findProd(it.productId) : null;
+        const drawSum = () => { sumEl.textContent = [lineDose(it), String(it.form || '').trim(), String(it.company || '').trim()].filter(Boolean).join('  •  '); };
+
+        /* ★ خانة السعر ترى سعر المخزن: للموجود يظهر سعر الشراء الحالي للوحدة الكبرى تحت السعر مباشرة،
+           ولو لم تقرأ الفاتورة رقماً يُملأ منه — فلا يُستورد صنف بسعر صفر ولا يضيع المتوسط المرجّح */
+        const drawHint = () => {
+          const p = prod();
+          if (p) {
+            const ui = unitIdxOf(it, p);
+            hintEl.innerHTML = `المخزن: <b>${fmt(Math.round(costPerUnit(p, ui)))}</b> / ${esc(p.units[ui].name)} — والبيع <b>${fmt(Math.round(salePerUnit(p, ui)))}</b>`;
           } else {
-            const b = document.createElement('span'); b.className = 'badge amber';
-            b.textContent = it.forceNew ? 'جديد (بقرارك) — سيُضاف للمخزن'
-              : (it.alts || []).length > 1 ? 'أكثر من مادة بالاسم نفسه — حدّد الجرعة أو اختر' : 'جديد — سيُضاف للمخزن';
-            const bp = document.createElement('button');
-            bp.className = 'mini-btn blue'; bp.style.cssText = 'flex:none;padding:5px 9px;font-size:11px';
-            bp.textContent = (it.alts || []).length > 1 ? 'اختر من المخزن' : 'موجود بالمخزن — اختره';
-            bp.onclick = () => openPickProduct(it, () => { it.manual = true; drawTable(imgUrl); });
-            box.append(b, bp);
-            if ((it.alts || []).length > 1) {
-              const bl = document.createElement('button');
-              bl.className = 'mini-btn red'; bl.style.cssText = 'flex:none;padding:5px 9px;font-size:11px';
-              bl.textContent = 'أنشئه جديداً';
-              bl.onclick = () => { it.forceNew = true; it.productId = null; drawTable(imgUrl); };
-              box.append(bl);
-            }
-            chipsTd.append(box);
+            const bf = baseF(pkUnits(it.pk));
+            hintEl.innerHTML = (+it.price > 0 && bf > 1) ? `الوحدة الصغرى ≈ <b>${fmt(Math.round(it.price / bf))}</b> — والبيع المقترح <b>${fmt(Math.round(it.price / bf * (1 + (+(state.settings.profitPct ?? 30)) / 100)))}</b>`
+              : (+it.price > 0 ? `البيع المقترح ≈ <b>${fmt(Math.round(it.price * (1 + (+(state.settings.profitPct ?? 30)) / 100)))}</b>` : 'سعر الشراء من الفاتورة');
           }
         };
-        paintMatch();
 
-        tr.querySelectorAll('input,select').forEach(inp => inp.addEventListener('input', () => {
-          const f = inp.dataset.f;
-          if (f === 'qty' || f === 'price' || f === 'bonusQty') it[f] = Math.max(0, +inp.value || 0);
-          else it[f] = inp.value;
-          if (f === 'doseV') it.doseV = String(inp.value).replace(/[^\d.]/g, '');
-          if (f === 'doseU') it.doseU = String(inp.value).trim();
-          if (f === 'doseV' || f === 'doseU') it.dose = String(it.doseV || '') + String(it.doseU || '');
-          tr.children[8].textContent = (it.qty * it.price || it.total).toLocaleString('en-US');
-          /* إعادة مطابقة حيّة عند كل تغيير في الاسم/الشركة/الجرعة/الشكل — إلا بقرار المستخدم */
-          if ((f === 'name' || f === 'company' || f === 'doseV' || f === 'doseU' || f === 'form') && !it.forceNew && !it.manual) {
-            it.company = resolveCompany(it.company);
-            autoLink(it); paintMatch();
+        /* خلية الحالة: الصنف الذي اختاره النظام وحده — بلا علامات ولا ملاحظات */
+        const paintMatch = () => {
+          const m = prod();
+          chipsTd.innerHTML = '';
+          const box = h('div', { style: { display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' } });
+          const BS = 'flex:none;padding:5px 9px;font-size:11px';
+          box.append(h('span', { class: 'badge ' + (m ? 'g' : 'n') }, m ? m.brandName : 'صنف جديد'));
+          if (m) {
+            box.append(h('button', { class: 'mini-btn red', style: { cssText: BS }, onclick: () => { it.forceNew = true; it.productId = null; it.manual = false; paintMatch(); paintPack(); drawHint(); }, }, 'ليس هو — أنشئ جديد'));
+            if ((it.alts || []).length > 1) box.append(h('button', { class: 'mini-btn blue', style: { cssText: BS }, onclick: () => openPickProduct(it, () => { paintMatch(); paintPack(); drawHint(); drawFlags(); }) }, 'اختيار آخر'));
+          } else {
+            box.append(h('button', { class: 'mini-btn blue', style: { cssText: BS }, onclick: () => openPickProduct(it, () => { paintMatch(); paintPack(); drawHint(); drawFlags(); }) }, 'ليس هو — اختر من المخزن'));
           }
-        }));
+          chipsTd.append(box);
+          drawHint(); drawFlags();
+        };
+
+        /* ── التفاصيل: حقول المادة + التعبئة (نفس حقول الإدخال السريع، تُكمل السطر في مكانه) ── */
+        const flagsBox = h('div', { class: 'sc-flags' });
+        const drawFlags = () => {
+          flagsBox.innerHTML = '';
+          const k = it.marks;
+          if (k) {
+            const chip = (lab, v) => (v === null || v === undefined) ? '' : h('i', { class: 'sc-chip ' + (v ? 'ok' : 'no') }, (v ? '✓' : '✕') + lab);
+            [chip('الجرعة', k.dose), chip('الشكل', k.form), chip('الشركة', k.company), chip('العلمي', k.sci),
+             k.special ? h('i', { class: 'sc-chip ok' }, '★ ' + k.special) : ''].filter(Boolean).forEach(c => flagsBox.append(c));
+          }
+          if (it.conf === 'ask') flagsBox.append(h('i', { class: 'sc-chip warn' }, 'يحتاج اختيارك'));
+          if (it.conf === 'new' && !it.forceNew && !it.productId) flagsBox.append(h('i', { class: 'sc-chip warn' }, 'لا مثيل في المخزن'));
+          /* ★ أثر القارئَين على السطر: رآه واحد فقط، أو اختلفا على حقل — فالسطر للمراجعة لا للحذف */
+          if (it.solo) flagsBox.append(h('i', { class: 'sc-chip warn' }, 'رآه قارئ واحد'));
+          if ((it.diff || []).length) {
+            const DL = { qty: 'العدد', price: 'السعر', bonusQty: 'البونص', total: 'المجموع', form: 'الشكل', name: 'الاسم' };
+            flagsBox.append(h('i', { class: 'sc-chip no' }, 'اختلف القارئان: '
+              + [...new Set(it.diff.map(f => DL[f] || f))].join(' + ')));
+          }
+          if (it.packText) flagsBox.append(h('i', { class: 'sc-chip warn' }, 'مطبوع: ' + String(it.packText).slice(0, 46)));
+        };
+
+        const packHost = h('div', { class: 'sc-pack' });
+        const paintPack = () => {
+          packHost.innerHTML = '';
+          const p = prod();
+          if (p) {
+            const us = p.units || [];
+            const ui = unitIdxOf(it, p);
+            packHost.append(h('div', { class: 'pk-t' }, 'التعبئة وسعر البيع كما في المخزن — لا تُعدَّل هنا (تعديلها من صفحة الصنف)'));
+            packHost.append(h('div', { class: 'sc-pv' }, us.length > 1
+              ? us.map((x, k) => k === us.length - 1 ? x.name : `${x.name} = ${x.perNext || 1} × ${us[k + 1].name}`).join('  ←  ') + `  (${fmt(baseF(us))} وحدة صغرى)`
+              : 'وحدة واحدة: ' + (us[0] && us[0].name || 'قطعة')));
+            const row = h('div', { class: 'sc-pk' });
+            if (us.length > 1) row.append(f('العدد محسوب بوحدة', (() => {
+              const s = h('select', {}, us.map((x, k) => h('option', { value: k, selected: k === ui }, x.name)));
+              s.addEventListener('change', () => {
+                it.unitIdx = Math.max(0, Math.min(us.length - 1, +s.value || 0));
+                it.price = Math.round(costPerUnit(p, it.unitIdx) * 100) / 100;
+                tr.querySelector('[data-f=price]').value = it.price;
+                totalEl.textContent = (it.qty * it.price || 0).toLocaleString('en-US');
+                drawHint();
+              });
+              return s;
+            })()));
+            row.append(f('شراء الوحدة الكبرى', h('div', { class: 'sc-pv' }, fmt(Math.round(+p.purchasePriceTop || 0)))));
+            row.append(f('بيع الوحدة الصغرى', h('div', { class: 'sc-pv' }, fmt(Math.round(+p.salePriceBase || 0)))));
+            row.append(f('المخزون الحالي', h('div', { class: 'sc-pv' }, fmt(p.stockBase || 0))));
+            row.append(f('إكسباير المخزن', h('div', { class: 'sc-pv' }, p.expiry || '—')));
+            packHost.append(row);
+            /* ★ جهاز السوائل: العلبة 25/45/50 قطعة وسعرها مكتوب للعلبة — تُقسَّم على القطع ويُستورد بالقطعة.
+               المجموع لا يتغيّر، والخيار متاح للمستخدم إن كانت فاتورته تكتب سعر القطعة لا العلبة */
+            if (it.splitPack && +it.pieces > 1 && us.length === 1) {
+              const on = it.split !== false;
+              const cb = h('input', { type: 'checkbox' }); cb.checked = on;
+              cb.addEventListener('change', () => { it.split = cb.checked; paintPack(); drawHint(); });
+              packHost.append(h('label', { class: 'sc-split', style: { cursor: 'pointer' } }, cb,
+                `يُستورد بالقطعة: ${fmt(it.price)} ÷ ${it.pieces} = ${fmt(Math.round((+it.price || 0) / it.pieces))} للقطعة، والعدد ${it.qty} علبة → ${fmt(it.qty * it.pieces)} قطعة — والمجموع ${fmt(it.qty * it.price)} كما هو.`));
+            }
+          } else {
+            it.pk = it.pk || { uBig: '', nMid: '', uMid: '', nSmall: '', uSmall: 'قطعة', sale: '' };
+            const pk = it.pk;
+            const num2 = s => { const v = pkUnits(pk); const bf = baseF(v); const sp = +pk.sale || 0;
+              s.textContent = bf > 1 ? `الوحدة الصغرى = ${fmt(Math.round((+it.price || 0) / bf))} — ${sp > 0 ? 'بيعك: ' + fmt(sp) : 'البيع المقترح: ' + fmt(Math.round((+it.price || 0) / bf * (1 + (+(state.settings.profitPct ?? 30)) / 100)))}`
+                : (sp > 0 ? 'بيعك: ' + fmt(sp) : 'اترك البيع ليحسبه النظام من نسبة الربح'); };
+            const stat = h('div', { class: 'sc-note' });
+            const txt = (key, ph) => { const e = inp(key, { placeholder: ph, dir: 'auto' }); e.value = pk[key] || '';
+              e.addEventListener('input', () => { pk[key] = e.value; num2(stat); drawHint(); }); return e; };
+            const nmb = (key, lab, ph) => { const e = inp(key, { type: 'number', min: '0', step: '1', dir: 'ltr', placeholder: ph || '' }); e.value = pk[key] || '';
+              e.addEventListener('input', () => { pk[key] = e.value; num2(stat); drawHint(); }); return f(lab, e); };
+            const row = h('div', { class: 'sc-pk' },
+              f('الوحدة الكبرى', txt('uBig', 'كرتون / علبة')),
+              nmb('nMid', 'كم فيها؟', '10'),
+              f('وحدة وسطى (اختياري)', txt('uMid', 'شريط')),
+              nmb('nSmall', 'كم بالصغرى؟', '10'),
+              f('الوحدة الصغرى', txt('uSmall', 'قطعة')),
+              nmb('sale', 'بيع الوحدة الصغرى'));
+            packHost.append(h('div', { class: 'pk-t' }, 'التعبئة والأسعار — لصنف جديد (مثل الإدخال السريع)'), row, stat,
+              h('div', { class: 'sc-note' }, 'اتركها فارغة = قطعة واحدة. املأها ليُبنى الصنف بتعبئته الحقيقية: سعر الفاتورة يُعدّ للوحدة الكبرى، وسعر البيع يُحسب للوحدة الصغرى.'));
+            num2(stat);
+          }
+        };
+
+        const mk = (key, attrs, val) => { const e = inp(key, attrs); if (val != null) e.value = val; return e; };
+        const dGrid = h('div', { class: 'sc-det-in' },
+          f('الاسم العلمي', mk('sci', { dir: 'ltr', placeholder: 'Amoxicillin' }, it.sci || '')),
+          f('الجرعة', h('div', { class: 'sc-dose' },
+            mk('doseV', { dir: 'ltr', inputmode: 'decimal', placeholder: '850' }, it.doseV || ''),
+            h('select', { 'data-f': 'doseU', dir: 'ltr', html: opts }))),
+          f('الشكل', mk('form', { dir: 'ltr', placeholder: 'Tab' }, it.form || '')),
+          f('الإكسباير', mk('expiry', { dir: 'ltr', placeholder: 'YYYY-MM' }, normExpiry(it.expiry) || it.expiry || '')),
+          f('الشركة', mk('company', {}, it.company || '')),
+          f('بونص (عدد مجاني)', mk('bonusQty', { type: 'number', min: '0', step: '1', dir: 'ltr' }, +it.bonusQty || 0)),
+          flagsBox, packHost);
+        det.children[0].append(dGrid);
+
+        /* السهم: يفتح التفاصيل ويغلقها، والحالة محفوظة في السطر فلا تُفقد عند إعادة الرسم */
+        const setOpen = on => { it.open = on; arrow.classList.toggle('on', on); det.classList.toggle('on', on); if (on) paintPack(); };
+        arrow.onclick = () => setOpen(!it.open);
+        if (it.open) setOpen(true);
+
+        const onIn = e2 => {
+          const el = e2.target, fkey = el.dataset.f;
+          if (!fkey) return;
+          if (fkey === 'qty' || fkey === 'price' || fkey === 'bonusQty') it[fkey] = Math.max(0, +el.value || 0);
+          else if (pkKey(fkey)) it.pk[fkey] = el.value;
+          else it[fkey] = el.value;
+          if (fkey === 'doseV') it.doseV = String(el.value).replace(/[^\d.]/g, '');
+          if (fkey === 'doseU') it.doseU = String(el.value).trim();
+          if (fkey === 'doseV' || fkey === 'doseU') it.dose = String(it.doseV || '') + String(it.doseU || '');
+          totalEl.textContent = (it.qty * it.price || it.total).toLocaleString('en-US');
+          if (fkey === 'price') drawHint();
+          drawSum();
+          /* إعادة مطابقة حيّة عند كل تغيير في الاسم/الشركة/الجرعة/الشكل — إلا بقرار المستخدم */
+          if ((fkey === 'name' || fkey === 'company' || fkey === 'doseV' || fkey === 'doseU' || fkey === 'form') && !it.forceNew && !it.manual) {
+            it.company = resolveCompany(it.company);
+            autoLink(it); paintMatch(); if (it.open) paintPack();
+          }
+        };
+        tr.addEventListener('input', onIn);
+        det.addEventListener('input', onIn);
+
         tr.querySelector('.icon-btn').onclick = () => { items.splice(i, 1); drawTable(imgUrl); };
-        tbody.append(tr);
+        tbody.append(tr, det);
+        drawSum(); paintMatch();
       });
       tbl.append(tbody);
 
@@ -663,17 +1773,37 @@ Output must start with { and end with } and nothing else.`;
       importBtn.className = 'btn g big';
       importBtn.innerHTML = 'استيراد إلى قائمة الشراء';
       importBtn.onclick = async () => {
+        /* ★ الاستيراد كله في حماية: كان أي خطأ في منتصفه يترك الزر «جارٍ التجهيز…» إلى الأبد
+           ويُبقي نصف المواد منشأة بلا قائمة — الآن يرجع الزر ويُقال أين توقّف */
+        const back = importBtn.innerHTML;
         importBtn.disabled = true; importBtn.innerHTML = 'جارٍ التجهيز…';
-        for (const it of items) {
-          /* ★ الصنف الموجود لا يُنشَأ ولا يُعدَّل: الكمية ومتوسط التكلفة يحدثان في «حفظ قائمة الشراء» وحدها */
-          let p = (!it.forceNew && it.productId) ? findProd(it.productId) : null;
-          if (!p && !it.forceNew && !it.manual) p = autoLink(it);
-          if (!p) p = await createProduct(it);
-          it.productId = p.id;
+        try {
+          for (const it of items) {
+            /* ★ الصنف الموجود لا يُنشَأ ولا يُعدَّل: الكمية ومتوسط التكلفة يحدثان في «حفظ قائمة الشراء» وحدها */
+            let p = (!it.forceNew && it.productId) ? findProd(it.productId) : null;
+            if (!p && !it.forceNew && !it.manual) p = autoLink(it);
+            if (!p) { p = await createProduct(it); if (!p || !p.id) throw new Error(`تعذّر إنشاء «${it.name || 'السطر'}»`); }
+            it.productId = p.id;
+          }
+          const lots = lotsOf(items);
+          const chosen = await askBonus(lots);
+          /* ★ وحدة الشراء عند الاستيراد: الصنف الموجود بالوحدة المختارة في تفاصيله، وجهاز السوائل
+             بالقطعة (سعر العلبة ÷ العدد المطبوع عليها) — فلا تُضرب التكلفة في عدد القطع والمجموع لا يتغيّر */
+          const rows = items.map(it => {
+            const p = findProd(it.productId);
+            if (!p) return it;
+            const ui = unitIdxOf(it, p);
+            const pcs = (it.splitPack && it.split !== false && +it.pieces > 1 && (p.units || []).length === 1) ? +it.pieces : 0;
+            if (!pcs) return Object.assign({}, it, { unitIdx: ui });
+            return Object.assign({}, it, { unitIdx: p.units.length - 1,
+              price: Math.round((+it.price || 0) / pcs * 100) / 100, qty: (+it.qty || 0) * pcs });
+          });
+          onImport(rows, { image: lastImage, supplier, listNum, bonusLots: chosen });
+        } catch (e) {
+          toast('توقّف الاستيراد: ' + String((e && e.message) || 'خطأ').slice(0, 140), 'r');
+        } finally {
+          importBtn.disabled = false; importBtn.innerHTML = back;
         }
-        const lots = lotsOf(items);
-        const chosen = await askBonus(lots);
-        onImport(items, { image: lastImage, supplier, listNum, bonusLots: chosen });
       };
       const newBtn = document.createElement('button');
       newBtn.className = 'btn n';
@@ -690,29 +1820,261 @@ Output must start with { and end with } and nothing else.`;
       stage.append(wrap);
     }
 
-    /* ★ منتقي «موجود بالمخزن»: بحث حي بمحرك التطبيق نفسه واختيار بنقرة واحدة */
+    /* ★ منتقي «موجود بالمخزن»: يبدأ بمرشّحات الماسح نفسها (تجاري + علمي + جرعة + شكل + شركة + سعر)
+       ثم بحث حيّ بمحرك التطبيق، وكل بطاقة تعرض بيانات الصنف كاملة لاختيار بنقرة واحدة */
     function openPickProduct(it, onDone) {
       const inp = h('input', { placeholder: 'ابحث عن الصنف الموجود فعلاً…', value: it.name || '',
         style: { width: '100%', border: '1.5px solid var(--line)', borderRadius: '12px', padding: '11px 14px', fontWeight: 800, outline: 'none' } });
-      const list = h('div', { style: { marginTop: '12px', maxHeight: '320px', overflowY: 'auto' } });
-      const draw = () => {
-        list.innerHTML = '';
-        const res = searchProducts(inp.value);
-        if (!res.length) { list.append(h('div', { class: 'empty-note' }, 'لا نتائج — جرّب كتابة جزء من الاسم')); return; }
-        res.forEach(p => list.append(h('div', { class: 'inv-mini', onclick: () => {
-          it.productId = p.id; it.forceNew = false;
+      const list = h('div', { style: { marginTop: '12px', maxHeight: '340px', overflowY: 'auto' } });
+      const chip = (lab, v) => (v === null || v === undefined) ? '' : `<i class="sc-chip ${v ? 'ok' : 'no'}">${v ? '✓' : '✕'}${lab}</i>`;
+      const card = (p, mk, sc) => h('div', { class: 'inv-mini', onclick: () => {
+          it.productId = p.id; it.forceNew = false; it.manual = true; it.conf = 'hi';
           m.close(); onDone();
           toast(`رُبط بـ «${p.brandName}»`);
         } },
-          h('div', { class: 'im-top' }, h('span', {}, p.brandName), h('b', {}, fmt(salePerUnit(p, p.units.length - 1)))),
-          h('div', { class: 'im-sub' }, h('span', {}, p.company || ''), h('span', {}, `المخزون: ${fmt(p.stockBase || 0)}`))
-        )));
+        h('div', { class: 'im-top' }, h('span', {}, p.brandName), h('b', {}, fmt(salePerUnit(p, p.units.length - 1)))),
+        h('div', { class: 'im-sub' }, h('span', {}, `${p.company || '—'} • ${p.dose || '—'} • ${p.form || '—'} • إكسباير ${p.expiry || '—'}`),
+          h('span', {}, `المخزون: ${fmt(p.stockBase || 0)} • شراء ${fmt(+p.purchasePriceTop || 0)}`)),
+        h('div', { style: { marginTop: '4px' }, html: `<span class="sc-chips">${mk ? chip('الجرعة', mk.dose) + chip('الشكل', mk.form) + chip('الشركة', mk.company) + chip('العلمي', mk.sci) : ''}${sc ? `<i class="sc-chip ok">قوته ${sc}</i>` : ''}</span>` }));
+      const draw = live => {
+        list.innerHTML = '';
+        const rows = live
+          ? searchProducts(inp.value).map(p => ({ p, marks: null, score: 0 }))
+          : matchList(it.name, it.company, lineDose(it), it.form, it.sci, it.price);
+        if (!rows.length) { list.append(h('div', { class: 'empty-note' }, 'لا نتائج — اكتب جزءاً من الاسم أو من الاسم العلمي')); return; }
+        rows.forEach(o => list.append(card(o.p, o.marks, live ? 0 : o.score)));
       };
-      inp.addEventListener('input', draw);
-      const m = openModal({ title: 'اختيار الصنف الموجود من المخزن', icon: 'search', body: h('div', {}, inp, list) });
-      draw(); inp.focus(); inp.select();
+      inp.addEventListener('input', () => draw(true));
+      const m = openModal({ title: `اختيار الصنف الموجود — «${it.name || ''}${it.dose ? ' ' + it.dose : ''}»`, icon: 'search', body: h('div', {},
+        h('div', { class: 'f-hint', style: { marginBottom: '8px' } }, 'المرشّحات مرتّبة بالتحليل الكامل للمخزن: الاسم التجاري ثم العلمي فالجرعة والشكل والشركة وسعر المذخر — اختر الأنسب بلمسة واحدة'),
+        inp, list) });
+      draw(false);
+      inp.focus();
     }
   }
 
-    return { mount, usableModels: async k => orderModels(await listModels(k)), normExpiry, resolveCompany, prepImage, autoLink };
+  /* ═══ خانة «مفاتيح الماسح» (الإعدادات ← مفاتيح الماسح) ═══
+     جمناي (القارئ والكاتب الأساسي) والقارئ الثاني (Grok/Groq/Pixtral/OpenRouter) في شاشة واحدة:
+     المفاتيح، التدقيق المزدوج، ترتيب القارئَين، نماذج مجانية/مفتوحة فقط، وتجربة حيّة بضغطة.
+     ★ المخزن واحد مع مركز الذكاء الاصطناعي: لا نسخة ثانية من المفاتيح تتصارع عليها، فالثانية هي
+       ما كان يميت الماسح (كل مخزن يعيد كتابة meta/aikeys بنسخته). */
+  let skCss = false;
+  function skCssOn() {
+    if (skCss) return; skCss = true;
+    const st = document.createElement('style'); st.id = 'sk-css';
+    st.textContent = `
+.sk-wrap{display:flex;flex-direction:column;gap:14px;max-width:960px}
+.sk-card{border:1px solid var(--line);border-radius:16px;padding:14px 16px;display:flex;flex-direction:column;gap:10px}
+.sk-h{font-weight:900;font-size:15px}
+.sk-sub{font-weight:700;font-size:12.5px;color:var(--muted);line-height:2}
+.sk-ta,.sk-in{width:100%;border:1.5px solid var(--line);border-radius:12px;padding:10px 13px;font-weight:700;outline:none;font-family:inherit;background:transparent;color:inherit}
+.sk-ta{direction:ltr;resize:vertical}
+.sk-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;border:1px solid var(--line);border-radius:13px;padding:8px 11px}
+.sk-name{font-weight:900}
+.sk-mask{direction:ltr;font-family:monospace;color:var(--muted);font-weight:800}
+.sk-chip{display:inline-block;padding:1px 9px;border-radius:999px;font-size:11.5px;font-weight:900}
+.sk-chip.ok{background:#d9f7e6;color:#047857}.sk-chip.warn{background:#fff0c9;color:#a16207}
+.sk-chip.bad{background:#ffdcdc;color:#b91c1c}.sk-chip.na{background:#e6ecec;color:#52615f}
+.sk-sp{flex:1}
+.sk-list{display:flex;flex-direction:column;gap:8px}
+.sk-btns{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.sk-mini{border:1.5px solid var(--line);background:transparent;color:inherit;font:inherit;font-weight:800;font-size:12px;border-radius:10px;padding:5px 10px;cursor:pointer}
+.sk-mini:hover{border-color:#14b8a6}
+.sk-sel{border:1.5px solid var(--line);border-radius:11px;padding:8px 10px;font:inherit;font-weight:800;background:transparent;color:inherit;direction:ltr}
+.sk-chk{display:flex;align-items:center;gap:9px;font-weight:800;cursor:pointer;line-height:1.9}
+`;
+    document.head.append(st);
+  }
+  const SEC_PIDS = ['groq', 'xai', 'openai', 'mistral', 'openrouter'];
+  const skTime = t => { try { return typeof fmtTime === 'function' ? fmtTime(t) : new Date(t).toLocaleTimeString('ar-IQ'); } catch (_) { return ''; } };
+  async function modelNames(pid, apiKey) {
+    if (!apiKey) return [];
+    try {
+      if (pid === 'gemini') return (await geminiChoices(apiKey)) || [];
+      if (pid === 'xai') return (await grokChoices(apiKey)) || [];
+      return (await chatModels(pid, apiKey)) || [];
+    } catch (_) { return []; }
+  }
+  /* صورة صغيرة حيّة للتجربة: يولدها الكانفس — فلا ملف مرفق ولا صورة وهمية ترفضها جوجل */
+  function testPic() {
+    const c = document.createElement('canvas'); c.width = c.height = 64;
+    const x = c.getContext('2d');
+    x.fillStyle = '#fff'; x.fillRect(0, 0, 64, 64);
+    x.fillStyle = '#000'; x.font = 'bold 22px sans-serif'; x.fillText('OK', 10, 40);
+    const url = c.toDataURL('image/png');
+    return { dataUrl: url, base64: String(url).split(',')[1] || '', mime: 'image/png' };
+  }
+  function renderKeysPanel(box) {
+    skCssOn();
+    const wrap = h('div', { class: 'sk-wrap' }, h('div', { class: 'sk-sub' }, 'جارٍ قراءة المفاتيح والنماذج…'));
+    box.append(wrap);
+    buildKeysPanel(wrap).catch(e => {
+      wrap.innerHTML = '';
+      wrap.append(h('div', { class: 'sk-sub' }, 'تعذّر تجهيز الخانة: ' + String((e && e.message) || e)));
+    });
+  }
+  async function buildKeysPanel(wrap) {
+    wrap.innerHTML = '';
+    await loadCfg();
+    if (typeof AIHub === 'undefined' || !AIHub.overview) {
+      wrap.append(h('div', { class: 'sk-sub' }, 'مركز الذكاء الاصطناعي غير متاح — ملف app.js لم يكتمل تحميله.')); return;
+    }
+    try { await AIHub.load(); } catch (_) {}
+
+    const status = h('div', { class: 'sk-sub' });
+    const gemList = h('div', { class: 'sk-list' });
+    const secList = h('div', { class: 'sk-list' });
+    const gemSel = h('select', { class: 'sk-sel' });
+    const provSel = h('select', { class: 'sk-sel' },
+      h('option', { value: '' }, 'تلقائي — كل المفاتيح الأخرى'),
+      ...SEC_PIDS.map(p => h('option', { value: p }, PROV_LAB[p] || p)));
+    const secSel = h('select', { class: 'sk-sel' });
+    const secNote = h('div', { class: 'sk-sub' });
+    const dual = h('input', { type: 'checkbox' }), veri = h('input', { type: 'checkbox' });
+    const testOut = h('div', { class: 'sk-sub' });
+    dual.checked = cfg.dual !== false; veri.checked = cfg.verify !== false;
+    provSel.value = String(cfg.secProv || '');
+
+    const opt = (v, t, sel) => { const o = h('option', { value: v }, t); if (v === sel) o.selected = true; return o; };
+    /* الخيار المجاني وحده في القوائم؛ المدفوع لا يظهر إلا إن كان هو المختار أصلاً فلا يُفقد */
+    const fillSel = (sel, names, pid, want, autoLabel) => {
+      sel.innerHTML = '';
+      const free = names.filter(n => isFreeModel(pid, n));
+      sel.append(opt('', autoLabel, want));
+      free.forEach(n => sel.append(opt(n, n, want)));
+      if (want && !free.includes(want)) sel.append(opt(want, want + '  (محفوظ)', want));
+      return free.length;
+    };
+    /* مجموعة مفاتيح مزوّد داخل قائمة القارئ الثاني */
+    const keyRows = (pid, host) => {
+      const now = Date.now();
+      AIHub.overview(pid).forEach(k => {
+        const st = k.disabled ? h('i', { class: 'sk-chip na' }, 'معطّل')
+          : k.bad ? h('i', { class: 'sk-chip bad' }, 'مرفوض: ' + k.bad)
+          : k.until > now ? h('i', { class: 'sk-chip warn' }, 'مستهلك حتى ' + skTime(k.until))
+          : h('i', { class: 'sk-chip ok' }, 'جاهز');
+        host.append(h('div', { class: 'sk-row' },
+          h('span', { class: 'sk-name' }, k.label), h('span', { class: 'sk-mask' }, '••••' + k.tail), st,
+          h('i', { class: 'sk-chip na' }, `${k.used || 0} قراءة`), h('span', { class: 'sk-sp' }),
+          h('button', { class: 'sk-mini', onclick: () => { AIHub.toggle(k.id); refresh(); } }, k.disabled ? 'تفعيل' : 'تعطيل'),
+          h('button', { class: 'sk-mini', onclick: () => { AIHub.resetState(k.id); refresh(); } }, 'تصفير الحالة'),
+          h('button', { class: 'sk-mini', onclick: async () => {
+            if (typeof confirmBox === 'function' && !(await confirmBox(`حذف مفتاح «${k.label}» نهائيًا؟ يُحذف من كل الأجهزة ولا يرجع من السحابة.`))) return;
+            await AIHub.remove(k.id); refresh();
+          } }, 'حذف')));
+      });
+    };
+    const drawKeys = pid => {
+      const host = pid === 'gemini' ? gemList : secList;
+      host.innerHTML = '';
+      const pids = pid === 'gemini' ? ['gemini'] : SEC_PIDS;
+      const rows = pids.reduce((a, p) => a + AIHub.overview(p).length, 0);
+      if (!rows) {
+        host.append(h('div', { class: 'sk-sub' }, pid === 'gemini'
+          ? 'لا مفتاح Gemini — الماسح لا يقرأ بدونه.'
+          : 'لا مفتاح ثانٍ بعد — اختياري، لكنه أساس التدقيق المزدوج.'));
+        return;
+      }
+      pids.forEach(p => {
+        const some = AIHub.overview(p);
+        if (!some.length) return;
+        if (pids.length > 1) host.append(h('div', { class: 'sk-sub' }, PROV_LAB[p] || p));
+        keyRows(p, host);
+      });
+    };
+    const refresh = () => {
+      drawKeys('gemini'); drawKeys('xai');
+      const ready = pid => (AIHub.keys(pid) || []).length;
+      status.textContent = `جاهز الآن: ${ready('gemini')} مفتاح Gemini • ${SEC_PIDS.reduce((a, p) => a + ready(p), 0)} مفتاح للقارئ الثاني. `
+        + 'المفتاح الذي استُهلك يعود تلقائياً حين تنتهي حدّه، والموسوم «مرفوض» لا يُحجب بل يتأخّر في الطابور.';
+      models();
+    };
+    /* القوائم الحيّة: نموذج جمناي ونموذج القارئ الثاني من مفاتيح هذا الحاسوب فعلاً */
+    async function models() {
+      const gk = (await entries('gemini'))[0];
+      const gn = await modelNames('gemini', gk && gk.key);
+      fillSel(gemSel, gn, 'gemini', String(cfg.geminiModel || '').trim(), 'تلقائي — المجاني أولاً');
+      const pid = String(cfg.secProv || '').trim() || SEC_PIDS.find(p => ready(p)) || 'xai';
+      const sk = (await entries(pid))[0];
+      const sn = await modelNames(pid, sk && sk.key);
+      const hasFree = fillSel(secSel, sn, pid, String(cfg.grokModel || '').trim(), 'تلقائي — المجاني/المفتوح أولاً');
+      secNote.textContent = !sk ? `لا مفتاح ${PROV_LAB[pid]} — اختر مزوّداً آخر أو أضف مفتاحاً.`
+        : hasFree ? `قارئ ثانٍ: ${PROV_LAB[pid]} — ${sn.filter(n => isFreeModel(pid, n)).length} نموذج مجاني/مفتوح تحت مفتاحك.`
+        : `قارئ ثانٍ: ${PROV_LAB[pid]} — لا نموذج مجاني تحت هذا المفتاح؛ سيُستعمل أرخص نموذج صور متاح، والاختيار التلقائي يقدّم المجاني أينما وُجد.`;
+    }
+    const ready = pid => (AIHub.keys(pid) || []).length;
+
+    const addCard = (pid, title, hint) => {
+      const ta = h('textarea', { class: 'sk-ta', rows: 2, dir: 'ltr', placeholder: 'AIza… / gsk_… — الصق مفتاحاً أو عدة مفاتيح، كل مفتاح في سطر' });
+      const lb = h('input', { class: 'sk-in', placeholder: 'اسم اختياري للمفتاح (يُستعمل عند إضافة مفتاح واحد)' });
+      const btn = h('button', { class: 'btn g', onclick: async () => {
+        const t = String(ta.value || '').trim();
+        if (!t) return toast('الصق المفتاح أولاً', 'r');
+        btn.disabled = true;
+        try {
+          const r = await AIHub.addMany(t, pid, String(lb.value || '').trim());
+          if (!r.added) return toast(r.dup ? 'هذه المفاتيح مضافة مسبقاً' : r.unknown ? 'مزوّد غير معروف — تأكد أنك تلصق مفتاح ' + title : 'لم يُقبل أي مفتاح — تحقق من طوله', 'r');
+          ta.value = ''; lb.value = '';
+          toast(`أُضيف ${r.added} مفتاح` + (r.dup ? ` — ${r.dup} مكرر` : '') + (r.bad ? ` — ${r.bad} غير صالح` : ''), r.added ? 'g' : 'r');
+          refresh();
+        } finally { btn.disabled = false; }
+      } }, h('span', { html: icon('plus') }), 'إضافة وحفظ');
+      return h('div', { class: 'sk-card' }, h('div', { class: 'sk-h' }, title), h('div', { class: 'sk-sub' }, hint), ta, lb, h('div', { class: 'sk-btns' }, btn), pid === 'gemini' ? gemList : secList);
+    };
+
+    gemSel.addEventListener('change', () => saveCfg({ geminiModel: gemSel.value }).then(models));
+    provSel.addEventListener('change', () => saveCfg({ secProv: provSel.value }).then(models));
+    secSel.addEventListener('change', () => saveCfg({ grokModel: secSel.value }).then(models));
+
+    const testBtn = h('button', { class: 'btn b', onclick: async () => {
+      testBtn.disabled = true; testOut.textContent = 'جارٍ التجربة الحيّة على القارئَين…';
+      const pic = testPic(), prompt = 'اكتب كلمة واحدة فقط: ok';
+      const out = [];
+      try {
+        const ks = await entries('gemini');
+        if (!ks.length) throw new Error('لا مفتاح Gemini');
+        const t0 = Date.now();
+        const txt = await geminiAttempt(pic.base64, pic.mime, ks[0].key, prompt, null, 40000, ks[0]);
+        out.push(`جمناي ✓ (${Math.round((Date.now() - t0) / 100) / 10}) ثانية — «${String(txt).trim().slice(0, 24)}»`);
+      } catch (e) { out.push('جمناي ✕ ' + String((e && e.message) || e).slice(0, 120)); }
+      if (cfg.dual !== false) {
+        try {
+          const sec = await secEntries();
+          if (!sec.length) throw new Error('لا مفتاح ثانٍ');
+          const t0 = Date.now();
+          const txt = await otherAttempt(sec[0], pic, prompt, null, 30000);
+          out.push(`${sec[0].label} ✓ (${Math.round((Date.now() - t0) / 100) / 10}) ثانية — «${String(txt).trim().slice(0, 24)}»`);
+        } catch (e) { out.push('القارئ الثاني ✕ ' + String((e && e.message) || e).slice(0, 120)); }
+      } else out.push('التدقيق المزدوج مطفأ — فعّله لتجربة القارئ الثاني.');
+      testOut.textContent = out.join('  ║  ');
+      testBtn.disabled = false;
+      drawKeys('gemini'); drawKeys('xai');
+    } }, h('span', { html: icon('refresh') }), 'تجربة حيّة الآن');
+
+    const saveBtn = h('button', { class: 'btn g', onclick: () => saveCfg({ dual: dual.checked, verify: veri.checked })
+      .then(() => toast('حُفظت إعدادات الماسح', 'g')).catch(() => toast('تعذّر الحفظ', 'r')) }, h('span', { html: icon('check') }), 'حفظ الإعدادات');
+
+    wrap.append(
+      h('div', { class: 'sk-card' }, h('div', { class: 'sk-h' }, 'حالة المفاتيح'), status),
+      addCard('gemini', 'مفاتيح Gemini — القارئ والكاتب الأساسي', 'الماسح يمرّ على كل المفاتيح حتى ينجح واحد؛ والمفتاح الذي يقرأ فعلاً يُمسح عنه وسم الرفض تلقائياً. المفاتيح مشتركة مع مركز الذكاء الاصطناعي ومزامَنة لكل الأجهزة وتبقى محفوظة محلياً.'),
+      addCard('xai', 'مفاتيح القارئ الثاني (Grok أو Groq أو Pixtral أو OpenRouter)', 'القارئ الثاني يقرأ نفس الصورة في نفس اللحظة، والخلاف بين القارئَين يُحسم بالأغلبية لا بالتخمين. أي مزوّد من مفاتيحك يقرأ الصور يصلح له، والمفتاح المعطّل أو المكتموم يُتخطّى وحده.'),
+      h('div', { class: 'sk-card' },
+        h('div', { class: 'sk-h' }, 'النماذج — المجانية والمفتوحة فقط'),
+        h('div', { class: 'sk-grid' },
+          h('label', { class: 'sk-sub' }, 'نموذج Gemini', h('div', {}, gemSel)),
+          h('label', { class: 'sk-sub' }, 'مزوّد القارئ الثاني', h('div', {}, provSel)),
+          h('label', { class: 'sk-sub' }, 'نموذج القارئ الثاني', h('div', {}, secSel))),
+        secNote,
+        h('div', { class: 'sk-sub' }, '«تلقائي» يقدّم النماذج المجانية/مفتوحة الوزن على المدفوعة، ويرتّبها بالأذكى فالأسرع، ويتخطّى ما تثبّت عدم قراءته للصور على مفتاحك.')),
+      h('div', { class: 'sk-card' },
+        h('div', { class: 'sk-h' }, 'التدقيق'),
+        h('label', { class: 'sk-chk' }, dual, 'قارئان معاً في نفس اللحظة (جمناي + مزوّد ثانٍ) — بلا هذا يعتمد الماسح على رأي واحد'),
+        h('label', { class: 'sk-chk' }, veri, 'جولة تدقيق ثانية على الأسطر المريبة فقط (خلاف بين القارئَين أو تشابه في المخزن)'),
+        h('div', { class: 'sk-btns' }, saveBtn, testBtn, h('button', { class: 'btn b', onclick: () => openTab('scanner') }, 'فتح الماسح')),
+        testOut));
+    refresh();
+  }
+
+    return { mount, usableModels: async k => orderModels(await listModels(k)), normExpiry, resolveCompany, prepImage, autoLink,
+      cfg: () => cfg, loadCfg, saveCfg, listModels, listGrokModels, geminiChoices, grokChoices, chatModels, entries, secEntries, renderKeysPanel };
 })();

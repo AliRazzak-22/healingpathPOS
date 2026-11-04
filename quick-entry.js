@@ -39,20 +39,21 @@ window.QuickEntry = (() => {
 
   const FLAG_LABEL = { name: 'الاسم', sci: 'العلمي', company: 'الشركة', dose: 'الجرعة', form: 'الشكل', pack: 'التعبئة', barcode: 'الباركود', expiry: 'الإكسباير' };
   const COLS = [
-    { k: '#', t: '#', w: '54px' },
-    { k: 'pic', t: 'الصورة', w: '78px' },
-    { k: 'und', t: 'ما فهمناه من العلبة', w: '330px' },
-    { k: 'pack', t: 'تأكيد التعبئة', w: '250px', fill: 1 },
-    { k: 'factor', t: '= عدد الصغرى', w: '120px' },
-    { k: 'stock', t: 'الجرد بالوحدة الصغيرة', w: '140px', fill: 1 },
-    { k: 'buyTop', t: 'سعر شراء الوحدة الكبيرة', w: '150px', fill: 1 },
-    { k: 'saleBase', t: 'سعر بيع الوحدة الصغيرة', w: '150px', fill: 1 },
-    { k: 'barcode', t: 'الباركود', w: '170px', fill: 1 },
-    { k: 'expiry', t: 'الإكسباير', w: '150px', fill: 1 },
-    { k: 'stat', t: 'الحالة', w: '190px' },
+    { k: '#', t: '#', w: '3.5%' },
+    { k: 'pic', t: 'الصورة', w: '6.5%' },
+    { k: 'und', t: 'ما فهمناه', w: '18%' },
+    { k: 'pack', t: 'التعبئة', w: '18%', fill: 1 },
+    { k: 'stock', t: 'الجرد', w: '8.5%', fill: 1 },
+    { k: 'buyTop', t: 'شراء الكبرى', w: '9%', fill: 1 },
+    { k: 'saleBase', t: 'بيع الصغرى', w: '9%', fill: 1 },
+    { k: 'barcode', t: 'الباركود', w: '8.5%', fill: 1 },
+    { k: 'expiry', t: 'الإكسباير', w: '8%', fill: 1 },
+    { k: 'stat', t: 'الحالة', w: '11%' },
   ];
 
   let st = null, stage = null, els = {}, cssDone = false, localEnt = null, localModel = null;
+  /* ★ سجل استبعاد خاص بالإدخال السريع وحده — لا يلمس حالة المفاتيح العامة */
+  const qeBan = { keys: new Set(), pairs: new Set(), ex: new Map() };
 
   /* ───────────────────────── التنسيق (يُحقن هنا كي لا يتلمس style.css) ───────────────────────── */
   function css() {
@@ -89,14 +90,28 @@ window.QuickEntry = (() => {
 .qe-rule{border:1px solid var(--line);border-radius:14px;padding:11px 13px;text-align:right;background:var(--bg);font-weight:800;font-size:13px;line-height:1.9}
 .qe-rule b{color:var(--green)}
 .qe-grid{flex:1;min-height:0;display:flex;flex-direction:column;background:var(--white);border:1px solid var(--line);border-radius:18px;overflow:hidden;box-shadow:var(--shadow-sm)}
-.qe-tbl{min-width:1750px}
-.qe-tbl td{padding:9px 8px;vertical-align:top}
-.qe-tbl tr.qe-done td{background:var(--green-ghost)}
-.qe-tbl tr.qe-todo td:first-child{box-shadow:inset 4px 0 0 #f59e0b}
-.qe-in{width:100%;min-height:38px;border:1.5px solid var(--line);border-radius:10px;padding:6px 9px;font-weight:800;font-size:14.5px;background:var(--white);outline:none;transition:border var(--tr),box-shadow var(--tr)}
+.qe-grid .tbl-scroll{overflow-x:hidden}
+#modal-root .modal-overlay{z-index:60}
+.qe-tbl{width:100%;min-width:0;table-layout:fixed}
+.qe-tbl thead th{white-space:normal;line-height:1.3;padding:8px 5px;font-size:11.5px;vertical-align:middle;background:linear-gradient(180deg,#eef7f1,#dceee4)}
+.qe-tbl thead th .th-t{display:block}
+.qe-tbl thead th .th-f{display:block;margin:3px 0 0;padding:0;font-size:10.5px;border-radius:6px}
+.qe-tbl td{padding:7px 5px;vertical-align:top;overflow-wrap:anywhere}
+.qe-tbl tbody tr:nth-child(even) td{background:#f7fbfd}
+.qe-tbl tbody tr:hover td{background:var(--green-ghost)}
+.qe-tbl tbody tr.qe-detail td{background:var(--bg)}
+.qe-tbl tr.qe-done td{background:var(--green-ghost)!important}
+.qe-tbl tr.qe-todo td:first-child{box-shadow:inset 3px 0 0 #f59e0b}
+.qe-pack .qe-fact{font-size:11.5px;color:var(--muted);line-height:1.5;margin-top:2px}
+.qe-pack .qe-btns{gap:4px}
+.qe-pack .qe-mini{font-size:10.5px;padding:2px 7px}
+html[data-theme="dark"] .qe-tbl thead th{background:linear-gradient(180deg,#1b3a2c,#162032)}
+html[data-theme="dark"] .qe-tbl tbody tr:nth-child(even) td{background:#121b2b}
+.qe-in{width:100%;min-height:34px;border:1.5px solid var(--line);border-radius:10px;padding:5px 7px;font-weight:800;font-size:13.5px;background:var(--white);outline:none;transition:border var(--tr),box-shadow var(--tr)}
+.qe-in:hover{border-color:var(--line-2)}
 .qe-in:focus{border-color:var(--blue);box-shadow:0 0 0 3px var(--blue-soft)}
 .qe-in.bad{border-color:var(--red);box-shadow:0 0 0 3px var(--red-soft)}
-select.qe-in{padding:5px 7px}
+select.qe-in{padding:4px 5px}
 .qe-und{display:flex;flex-direction:column;gap:3px;font-size:12.5px;line-height:1.55}
 .qe-und .u1{font-size:15px;font-weight:900;color:var(--ink)}
 .qe-und .u1 em{font-style:normal;color:var(--blue)}
@@ -116,6 +131,8 @@ select.qe-in{padding:5px 7px}
 .qe-prow .pn{width:62px;flex:none}
 .qe-prow .pu{flex:1;min-width:72px}
 .qe-prow .par{font-weight:900;color:var(--muted);font-size:12px;flex:none}
+.qe-pack .qe-u{flex:1;text-align:center;border:1.5px dashed var(--line-2);border-radius:10px;padding:7px 8px;background:var(--bg);font-weight:900;font-size:13px;color:var(--ink-2)}
+.qe-dbox .dv{unicode-bidi:plaintext}
 .qe-fact{font-weight:900;font-size:13.5px;color:var(--ink-2);line-height:1.6}
 .qe-fact small{display:block;color:var(--muted);font-weight:800;font-size:11px}
 .qe-hint{font-size:11px;font-weight:800;color:var(--muted);margin-top:3px}
@@ -177,6 +194,7 @@ html[data-theme="dark"] .qe-chip,html[data-theme="dark"] .qe-drop,html[data-them
       btn('حفظ الكل', 'check', 'g', () => saveAll()),
       btn('ملصقات باركود', 'print', 'n', () => askPrint()),
       btn('مسح الكل', 'trash', 'n', () => clearAll()),
+      btn('تصغير', 'minimize', 'b', () => minimize()),
       btn('إغلاق', 'close', 'n', () => requestClose()));
 
     els.file = h('input', { type: 'file', accept: 'image/*', multiple: 'true', style: { display: 'none' } });
@@ -188,19 +206,24 @@ html[data-theme="dark"] .qe-chip,html[data-theme="dark"] .qe-drop,html[data-them
     els.foot = h('div', { class: 'qe-foot' },
       els.prog,
       h('div', { class: 'qe-sp' }),
-      h('span', {}, 'الأسهم ← ↑ ↓ → بين الخلايا والصفوف · Ctrl+S حفظ الكل · Esc إغلاق'));
+      h('span', {}, 'الأسهم ← ↑ ↓ → بين الخلايا والصفوف · Ctrl+S حفظ الكل · Esc تصغير (لا يحذف شيئاً) · الحفظ لا يتم إلا بزر «حفظ الكل»'));
 
     stage.append(els.head, els.file, els.strip, els.body, els.foot);
     stage.addEventListener('keydown', onStageKey);
   }
   function chk(label, key) {
     const i = h('input', { type: 'checkbox', checked: st.opts[key] });
-    i.addEventListener('change', () => { st.opts[key] = i.checked; saveDraft(); });
+    i.addEventListener('change', () => {
+      st.opts[key] = i.checked;
+      if (key === 'double' && typeof AIHub !== 'undefined' && AIHub.setPrefs) AIHub.setPrefs({ verify: i.checked });
+      DB.put('meta', { id: 'qePrefs', double: !!st.opts.double, web: !!st.opts.web }).catch(() => {});
+      saveDraft();
+    });
     return h('label', { class: 'qe-opt' }, i, label);
   }
 
   function onStageKey(e) {
-    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); requestClose(); return; }
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); minimize(); return; }
     if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === 's' || e.key === 'S' || e.code === 'KeyS')) { e.preventDefault(); e.stopPropagation(); saveAll(); }
   }
 
@@ -331,8 +354,8 @@ html[data-theme="dark"] .qe-chip,html[data-theme="dark"] .qe-drop,html[data-them
     const sc = h('div', { class: 'tbl-scroll' });
     const tbl = h('table', { class: 'tbl qe-tbl' });
     const thead = h('thead');
-    thead.append(h('tr', {}, COLS.map(c => h('th', { style: { minWidth: c.w } },
-      c.t, c.fill ? h('button', { class: 'qe-mini', style: { marginInlineStart: '6px' }, title: 'تكرار هذا العمود من السطر المظلل',
+    thead.append(h('tr', {}, COLS.map(c => h('th', { style: { width: c.w }, title: c.t },
+      h('span', { class: 'th-t' }, c.t), c.fill ? h('button', { class: 'qe-mini th-f', title: 'تكرار هذا العمود من السطر المظلل',
         onclick: () => fillCol(c.k) }, '⇩') : null))));
     const tb = h('tbody');
     tbl.append(thead, tb);
@@ -385,11 +408,6 @@ html[data-theme="dark"] .qe-chip,html[data-theme="dark"] .qe-drop,html[data-them
 
     /* التعبئة */
     tr.append(packCell(r));
-    /* = عدد الوحدات الصغيرة */
-    const fc = h('td', {});
-    r._n.fact = h('div', { class: 'qe-fact' });
-    fc.append(r._n.fact);
-    tr.append(fc);
 
     tr.append(numCell(r, 'stock', 'الجرد'));
     tr.append(numCell(r, 'buyTop', 'سعر الكبرى'));
@@ -442,31 +460,61 @@ html[data-theme="dark"] .qe-chip,html[data-theme="dark"] .qe-drop,html[data-them
     return td;
   }
 
+  const isAmp = r => /Amp|Vial|Inj|Infus/i.test(String((r && r.form) || ''));
+  const bigGuess = r => {
+    const p = String((r && r.packText) || '').toLowerCase();
+    if (/كرتون|carton|case/.test(p)) return 'كرتون';
+    if (/قنينة|bottle/.test(p)) return 'قنينة';
+    return isAmp(r) ? 'علبة' : 'باكيت';
+  };
+  const midGuess = r => isAmp(r) ? 'علبة' : 'شريط';
+  const smallGuess = r => isAmp(r) ? (/Vial|Infus/i.test(String(r.form || '')) ? 'فيال' : 'أمبول') : 'قطعة';
+
   function packCell(r) {
     const td = h('td', {});
     const box = h('div', { class: 'qe-pack' });
-    const names = unitOpts();
-    const mk = (key, val, w) => {
-      const s = h('select', { class: 'qe-in pu', 'data-k': key, style: w ? { width: w } : null, disabled: r.saved ? 'true' : null },
-        names.map(n => h('option', { value: n, selected: n === val }, n)));
-      s.addEventListener('change', () => { r[key] = s.value; paintFact(r); saveDraftSoon(); });
-      return s;
+    const dis = r.saved ? 'true' : null;
+    const dl = h('datalist', { id: 'qeu-' + r.id }, unitOpts().map(n => h('option', { value: n })));
+    const nm = (key, val, ph) => {
+      const i = h('input', { class: 'qe-in pu', 'data-k': key, list: dl.id, value: val || '', placeholder: ph, dir: 'auto', disabled: dis });
+      i.addEventListener('input', () => { r[key] = clean(i.value, 20); paintFact(r); saveDraftSoon(); });
+      return i;
     };
-    const qty = (key, val) => {
-      const i = h('input', { class: 'qe-in pn', type: 'number', min: '1', step: '1', 'data-k': key, value: val || '', placeholder: 'عدد', disabled: r.saved ? 'true' : null });
+    const qty = (key, val, ph) => {
+      const i = h('input', { class: 'qe-in pn', type: 'number', min: '1', step: '1', 'data-k': key, value: val || '', placeholder: ph, disabled: dis });
       i.addEventListener('input', () => { r[key] = i.value === '' ? '' : int(i.value, 9999); paintFact(r); autoSale(r); paintStat(r); saveDraftSoon(); });
       return i;
     };
-    box.append(
-      h('div', { class: 'qe-prow' }, mk('uBig', r.uBig), h('span', { class: 'par' }, 'فيه'), qty('nMid', r.nMid)),
-      h('div', { class: 'qe-prow' },
-        h('select', { class: 'qe-in pu', 'data-k': 'uMid', disabled: r.saved ? 'true' : null },
-          h('option', { value: '', selected: !r.uMid }, '— بلا مستوى وسط —'),
-          names.filter(n => n !== r.uBig && n !== r.uSmall).map(n => h('option', { value: n, selected: n === r.uMid }, n))),
-        qty('nSmall', r.nSmall)),
-      h('div', { class: 'qe-prow' }, h('span', { class: 'par' }, 'الصغرى'), mk('uSmall', r.uSmall)));
+    const line = (...kids) => box.append(h('div', { class: 'qe-prow' }, ...kids));
+    const mini = (lab, ttl, fn) => h('button', { class: 'qe-mini', title: ttl, onclick: fn }, lab);
+    const set = k => () => {
+      if (k === 'add') { r.uBig = bigGuess(r); r.nMid = ''; r.uMid = ''; r.nSmall = ''; if (!r.uSmall) r.uSmall = smallGuess(r); }
+      if (k === 'three') { if (isAmp(r) && r.uBig === 'علبة') r.uBig = 'كرتون'; r.uMid = midGuess(r); r.nSmall = ''; }
+      if (k === 'dropMid') { r.nMid = Math.max(1, int(r.nMid, 9999)) * Math.max(1, int(r.nSmall, 9999)); r.uMid = ''; r.nSmall = ''; }
+      if (k === 'dropAll') { r.uBig = ''; r.nMid = ''; r.uMid = ''; r.nSmall = ''; r.uSmall = smallGuess(r); }
+      refreshList(); saveDraftSoon();
+    };
+    if (r.uBig) {
+      line(nm('uBig', r.uBig, 'الكبرى'), h('span', { class: 'par' }, 'فيه'), qty('nMid', r.nMid, 'عدد'));
+      if (r.uMid) line(nm('uMid', r.uMid, 'الوسطى'), h('span', { class: 'par' }, 'فيه'), qty('nSmall', r.nSmall, 'عدد'));
+      line(h('span', { class: 'par' }, 'الصغرى'), nm('uSmall', r.uSmall || smallGuess(r), 'الصغرى'));
+    } else {
+      line(h('span', { class: 'qe-u' }, r.uSmall || smallGuess(r)));
+    }
+    r._n.fact = h('div', { class: 'qe-fact' });
+    box.append(dl, r._n.fact);
+    const bs = h('div', { class: 'qe-btns' });
+    if (!r.uBig) bs.append(mini('＋ إضافة تعبئة', 'حوّله من قطعة واحدة إلى وحدة كبرى فيها صغرى', set('add')));
+    else if (!r.uMid) {
+      bs.append(mini('＋ مستوى ثالث', 'أضف الوسطى بين الكبرى والصغرى', set('three')));
+      bs.append(mini('حذف التعبئة', 'يرجعه قطعة واحدة', set('dropAll')));
+    } else {
+      bs.append(mini('حذف الوسطى', 'يبقى كبرى وصغرى فقط', set('dropMid')));
+      bs.append(mini('حذف التعبئة', 'يرجعه قطعة واحدة', set('dropAll')));
+    }
+    if (bs.children.length && !r.saved) box.append(bs);
     td.append(box);
-    if (r.packText) td.append(h('div', { class: 'qe-hint', title: r.packText }, 'مطبوع: ' + r.packText.slice(0, 60)));
+    if (r.packText) td.append(h('div', { class: 'qe-hint', title: r.packText }, 'مطبوع: ', h('bdi', {}, r.packText.slice(0, 40))));
     return td;
   }
   function unitOpts() {
@@ -479,10 +527,9 @@ html[data-theme="dark"] .qe-chip,html[data-theme="dark"] .qe-drop,html[data-them
   /* الخلايا المشتقّة فقط — من دون إعادة رسم حتى لا يفقد المستخدم تركيزه */
   function paintFact(r) {
     if (!r._n || !r._n.fact) return;
-    const u = units(r);
-    r._n.fact.innerHTML = '';
-    r._n.fact.append(h('div', {}, '= ' + fmt(baseF(u)) + ' ' + (u[u.length - 1].name || '')),
-      h('small', {}, costPer(r) ? 'تكلفة الصغرى ' + fmt(costPer(r)) : 'حدّد سعر الكبرى'));
+    const u = units(r), cp = costPer(r);
+    r._n.fact.textContent = '= ' + fmt(baseF(u)) + ' ' + ((u[u.length - 1] || {}).name || 'قطعة')
+      + (cp ? ' · تكلفة الصغرى ' + fmt(cp) : ' · حدّد سعر الكبرى');
   }
   function paintUnd(r) {
     if (!r._n || !r._n.und) return;
@@ -491,9 +538,9 @@ html[data-theme="dark"] .qe-chip,html[data-theme="dark"] .qe-drop,html[data-them
     const dose = (r.doseV || '') + (r.doseU || '');
     box.append(
       h('div', { class: 'u1', dir: 'ltr' }, r.brandName || '—', dose ? h('em', {}, ' ' + dose) : null, r.form ? h('span', { class: 'u3' }, ' · ' + r.form) : null),
-      r.sci ? h('div', { class: 'u2', dir: 'ltr' }, 'علمي: ' + r.sci) : h('div', { class: 'u3' }, 'بلا اسم علمي'),
-      h('div', { class: 'u2' }, 'الشركة: ' + (r.company || '؟')),
-      h('div', { class: 'u3' }, 'تعبئة مقروءة: ' + (r.packText || 'لا شيء على العلبة') + (r.packEvidence ? ' · ' + r.packEvidence : '')));
+      r.sci ? h('div', { class: 'u2' }, 'علمي: ', h('bdi', {}, r.sci)) : h('div', { class: 'u3' }, 'بلا اسم علمي'),
+      h('div', { class: 'u2' }, 'الشركة: ', h('bdi', {}, r.company || '؟')),
+      h('div', { class: 'u3' }, 'تعبئة مقروءة: ', h('bdi', {}, r.packText || 'لا شيء على العلبة'), r.packEvidence ? ' · ' + r.packEvidence : ''));
     const bg = h('div', { class: 'qe-badges' });
     const f = r.flags || {};
     Object.keys(FLAG_LABEL).forEach(k => {
@@ -529,12 +576,14 @@ html[data-theme="dark"] .qe-chip,html[data-theme="dark"] .qe-drop,html[data-them
       return;
     }
     const a = askCount(r);
-    box.append(h('span', { class: 'qb ' + (a ? 'ask' : 'ok') }, a ? a + ' خانة تحتاج تأكيداً' : 'جاهز للحفظ'),
+    box.append(...[
+      h('span', { class: 'qb ' + (a ? 'ask' : 'ok') }, a ? a + ' خانة تحتاج تأكيداً' : 'جاهز للحفظ'),
       r.dupBar ? h('div', { class: 'qb ask', title: 'الباركود مستخدم عند ' + r.dupName }, 'باركود مكرر!') : null,
       r.expired ? h('div', { class: 'qb ask' }, 'إكسباير منتهٍ!') : null,
       h('div', { class: 'qe-btns' },
         h('button', { class: 'qe-mini', onclick: () => saveOne(r) }, 'حفظ هذا'),
-        h('button', { class: 'qe-mini r', onclick: () => dropRow(r) }, 'حذف')));
+        h('button', { class: 'qe-mini r', onclick: () => dropRow(r) }, 'حذف')),
+    ].filter(Boolean));
     if (r._n.hint) {
       const cp = costPer(r), sp = num(r.saleBase);
       r._n.hint.className = 'qe-hint ' + (cp && sp ? (sp >= cp ? 'pos' : 'neg') : '');
@@ -892,10 +941,11 @@ html[data-theme="dark"] .qe-chip,html[data-theme="dark"] .qe-drop,html[data-them
   function hydrate(o) {
     const r = Object.assign({
       id: uid(), photoIx: 0, brandName: '', sci: '', company: '', doseV: '', doseU: '', form: '',
-      packText: '', packEvidence: '', read: '', uBig: 'علبة', nMid: '', uMid: '', nSmall: '', uSmall: 'قطعة',
+      packText: '', packEvidence: '', read: '', uBig: '', nMid: '', uMid: '', nSmall: '', uSmall: 'قطعة',
       stock: '', buyTop: '', saleBase: '', barcode: '', expiry: '', count: 1, confidence: 0, flags: {},
       aText: '', bText: '', saved: false, savedId: '', autoSale: false, open: false, note: '', forceNew: false,
     }, o || {});
+    if (!int(r.nMid, 9999)) { r.uBig = ''; r.uMid = ''; r.nSmall = ''; }
     r.photoLost = true;
     linkRow(r);
     return r;
@@ -911,7 +961,6 @@ html[data-theme="dark"] .qe-chip,html[data-theme="dark"] .qe-drop,html[data-them
     if (!yes) { DB.del('meta', 'qeDraft').catch(() => {}); return; }
     st.rows = d.rows.map(r => hydrate(r));
     st.pct = d.pct != null ? d.pct : st.pct;
-    Object.assign(st.opts, d.opts || {});
     st.photos = (d.photos || []).map(p => ({ id: uid(), name: clean(p.name, 60), dataUrl: '', mime: 'image/jpeg', used: !!p.used, items: p.items || 0, photoLost: true }));
     st.rows.forEach(r => { r.photoLost = true; linkRow(r); });
     drawStrip(); drawBody(); chips();
@@ -955,14 +1004,15 @@ html[data-theme="dark"] .qe-chip,html[data-theme="dark"] .qe-drop,html[data-them
 
   /* ───────────────────────── الذكاء: قارئ ← قارئ ثانٍ ← قاضٍ ───────────────────────── */
   const READ_PROMPT = `You are a pharmaceutical stock-entry vision system for an Iraqi pharmacy.
-The photo shows MANY medicine boxes, cartons and blister strips laid flat with their front faces visible. Extract EVERY distinct product.
+The photo shows up to 40 medicine boxes, cartons and blister strips laid flat with their front faces visible. Extract EVERY distinct product: the frame may hold thirty or more products, so sweep it systematically left to right and top to bottom, and never stop early or leave a box out.
 Return ONLY one JSON object, nothing else:
 {"items":[{"name":"","sci":"","dose_value":"","dose_unit":"","form":"","company":"","pack_text":"","pack_unit":"","strips":0,"per_strip":0,"units_per_pack":0,"barcode":"","expiry":"","count":1,"confidence":0,"read":""}]}
 Hard rules:
 - ONE line per DISTINCT product (same brand + same strength + same form = one line). "count" = how many identical boxes of it are visible. Never output the same product twice.
 - Strength and dosage form NEVER belong inside "name": "AUGMENTIN 1G TAB" -> name:"Augmentin", dose_value:"1", dose_unit:"g", form:"Tab". "AMOXICILLIN 500MG CAPS" -> dose_value:"500", dose_unit:"mg", form:"Cap".
 - A number followed by g/ml/mg right under the brand and next to a pack ("15G", "100ml", "10 TAB") is PACK SIZE or volume, never a strength of tablets.
-- name: trade/brand name only, Latin letters exactly as printed, left-to-right. No company, no Arabic, no strength, no form, no pack size.
+- name: trade/brand name only, Latin letters exactly as printed, left-to-right. No company, no strength, no form, no pack size.
+- "name" MUST NEVER contain Arabic letters. If the readable face is Arabic-only, or a sticker covers the Latin name, identify the product from what you can read (its Arabic name, company, strength, form, pack) and output its exact official Latin trade name as marketed in Iraq, e.g. «أوغمنتين» -> "Augmentin", «بانادول» -> "Panadol", «فلاجيل» -> "Flagyl". Use the real printed Latin spelling, never your own transliteration, and never copy the Arabic word into "name". If you are unsure of the spelling, still output the closest official Latin name and set that line's confidence below 55.
 - company: manufacturer/brand owner as printed (keep its own script). sci: generic/INN name if printed, else "".
 - form: exactly one of Tab, Cap, Amp, Vial, Gum, Syrup, Susp, Supp, Drops, Cream, Oint, Gel, Sachet, Spray, Inhaler, Patch, Infusion. Otherwise "".
 - dose_unit: exactly one of mg, mcg, g, ml, %, IU. dose_value: digits only as a string.
@@ -974,7 +1024,7 @@ Hard rules:
 - barcode: only an EAN/UPC you can actually read on the box (digits only). Otherwise "".
 - expiry: only if printed on a visible face, normalized "YYYY-MM" (05/2027 -> "2027-05"). A batch/lot number is NOT an expiry. Otherwise "".
 - confidence: 0-100 how sure you are about that line (blurry, cut off or tiny face = below 60).
-- read: the full verbatim text printed on that box, any language, max 180 chars.
+- read: the printed key text of that box (brand, strength, form, company, packing) in any language, max 90 chars — do not transcribe every word, speed matters.
 Ignore hands, tables, shadows, price stickers, other photos, and any object you cannot read at least a brand name from. Never invent a product that is not in the image.
 Output must start with { and end with } and contain nothing else.`;
 
@@ -983,6 +1033,7 @@ Rules:
 - The same product appearing in A and B is ONE output line. Keep a product that only one reading saw ONLY if it is clearly a medicine package; mark what you are unsure about.
 - For every field set a status in "flags": "ok" = both readings agree, "fixed" = you chose or corrected the value, "ask" = unreadable or contradictory, the pharmacist must confirm it.
 - Packing: numbers printed on the box win. When strips/per_strip/units_per_pack are missing or contradictory, look up the commercial presentation of this exact brand + company + strength + form sold in the Iraqi market and fill strips, per_strip and units_per_pack; explain the source briefly in "pack_evidence" (max 120 chars) and set flags.pack to "fixed". If you cannot verify it, set flags.pack "ask" and leave the numbers 0.
+- "name" MUST be Latin script. If either reading left an Arabic word in name (Arabic-only box face, or a sticker over the Latin name), replace it with the exact official Latin trade name of that product as sold in the Iraqi market (same company + strength + form). Never keep Arabic inside "name". If you cannot verify the spelling, give the closest official Latin name and set flags.name to "ask".
 - Keep name / dose_value / dose_unit / form clean exactly as the extraction rules require (never a strength inside the name).
 - barcode and expiry must NEVER be invented: if the readings do not show them, output "" and flag "ask".
 - "read" is not needed. "count" = number of physical boxes visible for that line (1 when unknown).
@@ -991,11 +1042,29 @@ Output ONLY JSON:
 `;
   const NO_WEB = 'IMPORTANT: you have NO web access in this session. Decide only from well-established pharmaceutical market knowledge and mark anything you cannot verify as "ask". Never invent pack sizes, barcodes or expiry dates.\n\n';
 
+  /* ★ الردّ البور (انقطع في منتصف القائمة لأن الأصناف كثيرة): نُبقي الأصناف المكتملة ونرمي الأخير الناقص،
+     فنجلب ٢٥ صنفاً من ٣٠ بدل خطأ يضيع الصورة كلها. */
+  function salvageJson(s) {
+    const k = s.indexOf('"items"');
+    const a = s.indexOf('[', k < 0 ? 0 : k);
+    if (a < 0) return null;
+    const done = [];
+    let depth = 0, start = -1, inStr = false, esc = false;
+    for (let i = a + 1; i < s.length; i++) {
+      const c = s[i];
+      if (inStr) { if (esc) esc = false; else if (c === '\\') esc = true; else if (c === '"') inStr = false; continue; }
+      if (c === '"') { inStr = true; continue; }
+      if (c === '{') { if (!depth) start = i; depth++; continue; }
+      if (c === '}') { depth--; if (!depth && start >= 0) { done.push(s.slice(start, i + 1)); start = -1; } }
+    }
+    return done.length ? '{"items":[' + done.join(',') + ']}' : null;
+  }
   const parseJson = t => {
     const s = String(t || '').replace(/```/g, ' ');
     const a = s.indexOf('{'), b = s.lastIndexOf('}');
-    if (a < 0 || b <= a) return null;
-    try { return JSON.parse(s.slice(a, b + 1)); } catch (_) { return null; }
+    if (a < 0) return null;
+    if (b > a) { try { return JSON.parse(s.slice(a, b + 1)); } catch (_) {} }
+    try { const r = salvageJson(s.slice(a)); return r ? JSON.parse(r) : null; } catch (_) { return null; }
   };
 
   const doseUnit = v => {
@@ -1032,19 +1101,22 @@ Output ONLY JSON:
   function mkRow(o, photoIx) {
     const hasMid = o.strips > 0 && o.per_strip > 0;
     const total = hasMid ? o.strips * o.per_strip : (o.units_per_pack || 0);
-    const outer = PACK_MAP[clean(o.pack_unit, 20).toLowerCase()] || (hasMid ? 'كرتون' : 'علبة');
+    const outer = PACK_MAP[clean(o.pack_unit, 20).toLowerCase()];
+    const hint = { form: o.form, packText: o.pack_text };
     const r = {
       id: uid(), photoIx,
       brandName: clean(o.name, 90), sci: o.sci, company: o.company || '',
       doseV: o.dose_value, doseU: o.dose_unit, form: o.form,
       packText: o.pack_text, packEvidence: o.pack_evidence, read: o.read,
-      uBig: outer, nMid: total ? (hasMid ? o.strips : total) : '',
-      uMid: hasMid ? 'شريط' : '', nSmall: hasMid ? o.per_strip : '',
-      uSmall: 'قطعة',
+      uBig: total > 0 ? (outer || bigGuess(hint)) : '',
+      nMid: total > 0 ? (hasMid ? o.strips : total) : '',
+      uMid: hasMid ? midGuess(hint) : '', nSmall: hasMid ? o.per_strip : '',
+      uSmall: smallGuess(hint),
       stock: '', buyTop: '', saleBase: '', barcode: o.barcode || '', expiry: o.expiry || '',
-      count: o.count || 1, confidence: o.confidence || 0, flags: o.flags || {},
+      count: o.count || 1, confidence: o.confidence || 0, flags: Object.assign({}, o.flags || {}),
       aText: '', bText: '', saved: false, savedId: '', autoSale: false, open: false, note: '', forceNew: false,
     };
+    if (/[\u0600-\u06FF]/.test(r.brandName)) r.flags.name = 'ask';
     if (r.form && typeof FORMS !== 'undefined' && !FORMS.includes(r.form)) FORMS.push(r.form);
     if (r.company && IS()) r.company = IS().resolveCompany(r.company);
     linkRow(r);
@@ -1073,10 +1145,17 @@ Output ONLY JSON:
 
   const slim = it => ({ name: it.name, sci: it.sci, dose_value: it.dose_value, dose_unit: it.dose_unit, form: it.form, company: it.company, pack_text: it.pack_text, pack_unit: it.pack_unit, strips: it.strips, per_strip: it.per_strip, units_per_pack: it.units_per_pack, barcode: it.barcode, expiry: it.expiry, count: it.count, confidence: it.confidence });
 
+  /* ★ تفاصيل العطل في نافذة يسهل نسخها، لأن الملاحظة العابرة لا تُقرأ */
+  function failModal(msg) {
+    const txt = String(msg || 'خطأ مجهول').slice(0, 3000);
+    const pre = h('div', { style: { whiteSpace: 'pre-wrap', direction: 'ltr', textAlign: 'left', fontSize: '12px', lineHeight: '1.7', maxHeight: '44vh', overflow: 'auto', padding: '10px 12px', borderRadius: '12px', background: 'rgba(120,90,60,.10)', userSelect: 'text' }, title: 'اضغط داخله ثم Ctrl+A للنسخ' });
+    pre.textContent = txt;
+    openModal({ title: 'تعذّر التحليل — السبب', icon: 'warn', wide: true, body: h('div', { style: { display: 'flex', flexDirection: 'column', gap: '8px' } }, h('p', {}, 'انسخ هذا النص وأرسله للمشخّص:'), pre) });
+  }
   async function run() {
     if (st.busy) return;
-    const todo = st.photos.filter(p => p.dataUrl);
-    if (!todo.length) return toast('أضف صورة واضحة للعلبات أولاً', 'r');
+    const todo = st.photos.filter(p => p.dataUrl && !p.used);
+    if (!todo.length) return toast(st.photos.some(p => p.dataUrl) ? 'كل الصور قُرئت سابقاً — أضف صورة جديدة، أو احذف الأصناف المطلوبة من الجدول لتُعاد قراءتها' : 'أضف صورة واضحة للعلبات أولاً', 'r');
     if (typeof AIHub === 'undefined') return toast('طبقة الذكاء الاصطناعي غير محمّلة', 'r');
     st.busy = true; st.cancel = new AbortController(); st.calls = 0;
     const oldRows = st.rows.slice();
@@ -1087,14 +1166,14 @@ Output ONLY JSON:
       for (const p of todo) {
         if (st.cancel.signal.aborted) throw mkAbort();
         pi++;
-        prog(`قراءة الصورة ${pi}/${todo.length} — النموذج الأول…`);
+        prog(`قراءة الصورة ${pi}/${todo.length} — تجهيز النموذج…`);
         const A = await askVision(READ_PROMPT, p.dataUrl, validItems, s => prog(`قراءة ${pi}: ` + s), 'gemini', '');
         const aItems = A.obj.items;
         p.used = true; p.reader = A.label;
         let B = null, warnB = '';
         if (st.opts.double) {
           prog(`قراءة ثانية مستقلة (${A.provider === 'gemini' ? 'بمزوّد مختلف' : 'بنموذج مختلف'})…`);
-          try { B = await askVision(READ_PROMPT, p.dataUrl, validItems, s => prog('قراءة ثانية: ' + s), '', A.provider); }
+          try { B = await askVision(READ_PROMPT, p.dataUrl, validItems, s => prog('قراءة ثانية: ' + s), '', A.provider, 120000); }
           catch (e) { warnB = e.cancelled ? '' : 'تعذّرت القراءة الثانية: ' + (e.message || e); }
         }
         let items;
@@ -1119,7 +1198,7 @@ Output ONLY JSON:
     } catch (e) {
       if (!st) return;
       if (e && e.cancelled) { st.rows = oldRows; toast('أُلغي التحليل'); }
-      else toast('تعذّر التحليل: ' + ((e && e.message) || e), 'r');
+      else failmodal((e && e.message) || e);
     } finally {
       if (st) { st.busy = false; st.cancel = null; }
       prog(''); chips(); drawBody();
@@ -1137,9 +1216,11 @@ Output ONLY JSON:
   }
 
   /* ── نداء الصور ── */
+  /* ★ حصة الوقت الحالية لكل طلب — يحدّدها loop قبل كل محاولة، فلا يبتلع نموذجٌ بطيء أو ميت دقائق المهلة */
+  let reqCap = 120000;
   async function httpT(url, init, ms, signal) {
     const ctl = new AbortController();
-    const to = setTimeout(() => ctl.abort(), ms || 240000);
+    const to = setTimeout(() => ctl.abort(), Math.max(15000, Math.min(200000, +reqCap || 120000)));
     const relay = () => ctl.abort();
     if (signal) signal.addEventListener('abort', relay);
     try {
@@ -1151,10 +1232,13 @@ Output ONLY JSON:
   }
   function cls(status, msg) {
     const low = String(msg || '').toLowerCase(), o = { status, msg: clean(msg, 150) };
-    if (status === 401 || (status === 403 && /(api key|authentic|invalid|forbidden|leaked|permission)/.test(low)) || (status === 400 && /(api[ _-]?key|x-api-key)/.test(low) && /(invalid|not valid|incorrect)/.test(low))) { o.keyBad = true; return o; }
-    if (status === 402 || /insufficient|credit balance|out of credit|quota/.test(low)) { o.until = Date.now() + 6 * 3600000; return o; }
+    if (status === 401 || (status === 403 && /(api ?key|authentic|leaked|invalid key|unauthor)/.test(low)) || (status === 400 && /(api[ _-]?key|x-api-key)/.test(low) && /(invalid|not valid|incorrect)/.test(low))) { o.keyBad = true; return o; }
+    /* رفض بلا ذكر المفتاح = صلاحيات المشروع أو المنطقة: استبعاد مؤقت لهذه الجلسة لا وسمٌ دائماً */
+    if (status === 403) { o.until = Date.now() + 45 * 60000; o.msg = 'المزوّد رفض الطلب (صلاحيات/حساب)'; return o; }
+    if (status === 402 || /insufficient|credit balance|out of credit/.test(low)) { o.until = Date.now() + 6 * 3600000; return o; }
     if (status === 400 && /(image|vision|multimodal|modality|does not support|unsupported|content type)/.test(low)) { o.noModel = true; o.msg = 'النموذج لا يقرأ الصور'; return o; }
     if (status === 404 && /(model|not found|no longer)/.test(low)) { o.noModel = true; return o; }
+    if (status === 429 && /limit:\s*0\b/.test(low)) { o.noModel = true; o.msg = 'هذا النموذج غير مشمول بحصة هذا المفتاح (الحد 0)'; return o; }
     if (status === 429) { o.until = Date.now() + (/(per ?day|daily|rpd|tokens per day)/.test(low) ? 6 * 3600000 : 65000); return o; }
     if ([500, 502, 503, 504, 529].includes(status)) { o.retry = true; return o; }
     return o;
@@ -1169,19 +1253,28 @@ Output ONLY JSON:
     const low = String(m.model).toLowerCase();
     try {
       if (m.provider === 'gemini') {
-        const gen = { temperature: 0, maxOutputTokens: 16384, responseMimeType: 'application/json' };
-        if (/gemini-2\.5-flash/.test(low)) gen.thinkingConfig = { thinkingBudget: 0 };
-        const { res, data, txt } = await httpT(`${GB}/models/${encodeURIComponent(m.model)}:generateContent?key=${encodeURIComponent(ent.key)}`,
-          { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: prompt }, { inlineData: { mimeType: im.mime, data: im.b64 } }] }], generationConfig: gen }) }, 240000, signal);
-        if (!res.ok) return Object.assign({ ok: false }, cls(res.status, (data && data.error && data.error.message) || txt));
-        const c0 = (data.candidates || [])[0] || {};
-        const text = (c0.content && c0.content.parts || []).map(x => x.text || '').join('');
-        return text.trim() ? { ok: true, text } : { ok: false, status: 0, msg: (c0.finishReason || 'ردّ فارغ') };
+        const send = async gen => {
+          const { res, data, txt } = await httpT(`${GB}/models/${encodeURIComponent(m.model)}:generateContent?key=${encodeURIComponent(ent.key)}`,
+            { method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: prompt }, { inlineData: { mimeType: im.mime, data: im.b64 } }] }], ...(gen ? { generationConfig: gen } : {}) }) }, 60000, signal);
+          if (!res.ok) return { err: cls(res.status, (data && data.error && data.error.message) || txt) };
+          const c0 = (data.candidates || [])[0] || {};
+          return { text: ((c0.content && c0.content.parts) || []).map(x => x.text || '').join(''), reason: c0.finishReason || '' };
+        };
+        const gen = { temperature: 0, maxOutputTokens: 32768, responseMimeType: 'application/json' };
+        if (/gemini-3/.test(low)) gen.thinkingConfig = { thinkingLevel: 'low' };
+        else if (/flash|lite/.test(low)) gen.thinkingConfig = { thinkingBudget: 0 };   /* «flash» بلا تفكير — أسرع بمراتب وأقل توكنزاً */
+        else if (/gemini-2\.5-pro/.test(low)) gen.thinkingConfig = { thinkingBudget: 128 };
+        let out = await send(gen);
+        /* بعض المفاتيح ترفض حقول generationConfig — يُعاد الطلب بلا إعدادات بدل أن تفشل القراءة كلها */
+        if (out.err && out.err.status === 400 && /generationconfig|thinkingconfig|unknown name|maxoutputtokens|candidatecount|responsemimetype/i.test(out.err.msg || '')) out = await send(null);
+        if (out.err) return Object.assign({ ok: false }, out.err);
+        return (out.text || '').trim() ? { ok: true, text: out.text } : { ok: false, status: 0, msg: out.reason || 'ردّ فارغ' };
       }
       if (m.provider === 'anthropic') {
         const { res, data, txt } = await httpT('https://api.anthropic.com/v1/messages', { method: 'POST',
           headers: { 'Content-Type': 'application/json', 'x-api-key': ent.key, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' },
-          body: JSON.stringify({ model: m.model, max_tokens: 16000, messages: [{ role: 'user', content: [{ type: 'image', source: { type: 'base64', media_type: im.mime, data: im.b64 } }, { type: 'text', text: prompt }] }] }) }, 240000, signal);
+          body: JSON.stringify({ model: m.model, max_tokens: 16000, messages: [{ role: 'user', content: [{ type: 'image', source: { type: 'base64', media_type: im.mime, data: im.b64 } }, { type: 'text', text: prompt }] }] }) }, 60000, signal);
         if (!res.ok) return Object.assign({ ok: false }, cls(res.status, (data && data.error && data.error.message) || txt));
         const text = (data.content || []).filter(b => b.type === 'text').map(b => b.text || '').join('');
         return text.trim() ? { ok: true, text } : { ok: false, status: 0, msg: 'ردّ فارغ' };
@@ -1191,7 +1284,7 @@ Output ONLY JSON:
       const hdr = { 'Content-Type': 'application/json', Authorization: 'Bearer ' + ent.key };
       if (m.provider === 'openrouter') { hdr['HTTP-Referer'] = 'https://localhost'; hdr['X-Title'] = 'DarbAlShifa POS'; }
       const { res, data, txt } = await httpT(base + '/chat/completions', { method: 'POST', headers: hdr,
-        body: JSON.stringify({ model: m.model, max_tokens: 16000, messages: [{ role: 'user', content: [{ type: 'text', text: prompt }, { type: 'image_url', image_url: { url: dataUrl } }] }] }) }, 240000, signal);
+        body: JSON.stringify({ model: m.model, max_tokens: 16000, messages: [{ role: 'user', content: [{ type: 'text', text: prompt }, { type: 'image_url', image_url: { url: dataUrl } }] }] }) }, 60000, signal);
       if (!res.ok) return Object.assign({ ok: false }, cls(res.status, (data && data.error && data.error.message) || txt));
       const c = (data.choices || [])[0];
       const cc = c && c.message && c.message.content;
@@ -1203,99 +1296,161 @@ Output ONLY JSON:
     }
   }
 
-  /* مفتاح الماسح الاحتياطي (AIza في الإعدادات) إن لم تكن مفاتيح الموسوعة مضافة */
-  async function localGemini() {
-    const key = S(state.settings.geminiKey);
-    if (!key || !IS() || !IS().usableModels) return null;
-    if (localEnt && localModel) return { ent: localEnt, model: localModel };
-    try {
-      const used = await IS().usableModels(key);
-      const withImg = (used || []).find(n => /^gemini-/.test(n) && VISION.gemini(n.toLowerCase()));
-      if (!withImg) return null;
-      localEnt = { id: 'local-gemini', key, provider: 'gemini', label: 'مفتاح الماسح' };
-      localModel = { id: 'gemini:' + withImg, provider: 'gemini', model: withImg, score: 200, grounded: false, label: 'Gemini · ' + withImg + ' (مفتاح الماسح)', local: true };
-      return { ent: localEnt, model: localModel };
-    } catch (_) { return null; }
-  }
+  /* ★ الترتيب المعتمد للتدقيق: جمناي يكتب، وديب سيك أو غروك يحاسب — فلا يُدقّق المزوّد نتيجته بنفسه */
+  const AUDIT_PREF = ['deepseek', 'groq', 'anthropic', 'openrouter', 'perplexity', 'openai'];
 
-  async function loop(order, invoke, validate, say) {
-    const errs = [], waited = {};
-    for (const m of order) {
-      if (st.cancel && st.cancel.signal.aborted) throw mkAbort();
-      let again = true;
-      while (again) {
-        again = false;
+  async function loop(order, invoke, validate, say, budgetMs) {
+    const errs = [];
+    let quotaHit = false;
+    /* ★ مهلة مرنة بدل الدقيقتين الثابتين: صورة واحدة فيها ثلاثون صنفاً تحتاج أكثر من ذلك */
+    const budget = Math.max(30000, +budgetMs || 120000);
+    const timeoutMessage = 'انتهت مهلة الذكاء الاصطناعي (' + Math.ceil(budget / 60000) + ' دقيقة) — جرّب صورة أوضح أو مفتاحاً آخر';
+    const deadline = Date.now() + budget;
+    let timedOut = false, to = 0;
+    const timeout = new Promise((_, reject) => {
+      to = setTimeout(() => {
+        timedOut = true;
+        if (st && st.cancel) { try { st.cancel.abort(); } catch (_) {} }
+        reject(new Error(timeoutMessage));
+      }, budget);
+    });
+    /* وسم «مستهلك» قد يكون قديماً أو لمفتاح آخر — نجرّب مفتاحاً موسوماً بدل أن يُستبعد النموذج كله، والرفض يعود فوراً */
+    const spare = (m, tried, can) => {
+      if (!AIHub.keys) return null;
+      try {
+        const ks = AIHub.keys(m.provider) || [];
+        for (const k of ks) {
+          if (tried.has(k.id)) continue;
+          if (can && !can(k)) continue;
+          return k;
+        }
+      } catch (_) {}
+      return null;
+    };
+    try {
+      for (const m of order) {
+        if (st.cancel && st.cancel.signal.aborted) throw mkAbort();
+        if (Date.now() >= deadline) throw new Error(timeoutMessage);
         const tried = new Set();
-        const can = k => k.provider === m.provider && AIHub.canUse(k, m);
+        /* الاستبعاد يسري على هذه الجلسة داخل هذا الملف فقط — سجل المفاتيح العام لا يُكتب فيه */
+        const can = k => k.provider === m.provider && AIHub.canUse(k, m) && !qeBan.keys.has(k.id) &&
+          !qeBan.pairs.has(k.id + '|' + m.id) && (qeBan.ex.get(k.id + '|' + m.id) || 0) <= Date.now();
+        let spareTries = 0, isSpare = false;
         let ent = m.local ? localEnt : AIHub.next(tried, m.id, can);
+        if (!ent && !m.local && spareTries < 3) { ent = spare(m, tried, can); if (ent) { spareTries++; isSpare = true; } }
         let guard = 0;
         while (ent && guard++ < 40) {
           tried.add(ent.id);
-          if (say) say(m.label + '…');
+          let modelDead = false;
           for (let attempt = 0; attempt < 2; attempt++) {
             if (st.cancel && st.cancel.signal.aborted) throw mkAbort();
-            const r = await invoke(ent, m);
+            if (Date.now() >= deadline) throw new Error(timeoutMessage);
+            if (say) say(m.label + (attempt ? ' — إعادة المحاولة…' : '…'));
+            /* ★ أول محاولة لأي نموذج تأخذ نصف المتبقي وبحدّ أقصى دقيقتان، وإعادة المحاولة خمس وأربعون ثانية — فلا يستهلك نموذجٌ واحد الوقت كله */
+            const left = Math.max(12000, deadline - Date.now());
+            reqCap = Math.min(left, attempt ? 45000 : Math.min(120000, Math.max(30000, Math.round(left * 0.5))));
+            let r;
+            try { r = await Promise.race([invoke(ent, m), timeout]); }
+            catch (e) { if (timedOut) throw new Error(timeoutMessage); throw e; }
+            if (timedOut) throw new Error(timeoutMessage);
             if (r.ok) {
               const v = validate(r.text);
-              if (v) { st.calls++; if (!m.local) AIHub.touch(ent.id); return { obj: v, provider: m.provider, model: m.model, label: m.label }; }
+              if (v) {
+                st.calls++;
+                if (!m.local) { AIHub.touch(ent.id); if (isSpare) { try { AIHub.exhaust(ent.id, m.id, 0); } catch (_) {} } }
+                return { obj: v, provider: m.provider, model: m.model, label: m.label };
+              }
               errs.push(m.model + ': ردّ غير صالح'); break;
             }
-            if (r.keyBad) { if (!m.local) AIHub.markBad(ent.id, r.msg); errs.push(m.label + ': المفتاح مرفوض'); break; }
-            if (r.noModel) { if (!m.local) AIHub.banPair(ent.id, m.id); errs.push(m.model + ': ' + (r.msg || 'لا يدعم')); break; }
-            if (r.until) { if (!m.local) AIHub.exhaust(ent.id, m.id, r.until); errs.push(m.model + ' (' + r.status + '): حصة مستهلكة'); break; }
+            if (r.keyBad) { if (!m.local) qeBan.keys.add(ent.id); errs.push(m.label + ': المفتاح مرفوض'); break; }
+            if (r.noModel) { if (!m.local) qeBan.pairs.add(ent.id + '|' + m.id); errs.push(m.model + ': ' + (r.msg || 'لا يدعم')); break; }
+            if (r.until) { quotaHit = true; if (!m.local) qeBan.ex.set(ent.id + '|' + m.id, r.until); errs.push(m.model + ' (' + r.status + '): حصة مستهلكة'); break; }
             errs.push(`${m.model} (${r.status || '—'}): ${r.msg || 'خطأ'}`);
-            if (r.retry && attempt === 0) { await sleep(2500); continue; }
+            if (r.retry) {
+              /* العطل يخصّ النموذج لا المفتاح: إعادة واحدة ثم الانتقال لنموذج آخر فوراً */
+              if (attempt === 0) {
+                const remaining = deadline - Date.now();
+                if (remaining <= 0) throw new Error(timeoutMessage);
+                await sleep(Math.min(1500, remaining));
+                continue;
+              }
+              modelDead = true; break;
+            }
             break;
           }
-          if (m.local) break;
+          if (m.local || modelDead) break;
           ent = AIHub.next(tried, m.id, can);
-        }
-        if (!m.local) {
-          const soon = AIHub.soonest(m.id);
-          if (soon && soon - Date.now() <= 130000 && (waited[m.id] || 0) < 1) {
-            waited[m.id] = 1; again = true;
-            if (say) say('انتظار تصفير الحد اللحظي…');
-            for (let t = 0; t < 26 && soon - Date.now() > 0; t++) { if (st.cancel && st.cancel.signal.aborted) throw mkAbort(); await sleep(5000); }
-          }
+          if (!ent && spareTries < 3) { ent = spare(m, tried, can); if (ent) { spareTries++; isSpare = true; } }
         }
       }
-    }
-    throw new Error([...new Set(errs)].slice(-5).join(' ║ ') || 'لا يوجد مفتاح جاهز');
+      const soon = quotaHit && AIHub.soonestAny ? AIHub.soonestAny() : 0;
+      const mins = soon > Date.now() ? Math.ceil((soon - Date.now()) / 60000) : 0;
+      const hint = mins ? ' — أقرب إعادة حصة بعد ' + (mins >= 60 ? Math.ceil(mins / 60) + ' ساعة' : mins + ' دقيقة') : '';
+      throw new Error(([...new Set(errs)].slice(-5).join(' ║ ') || 'لا يوجد مفتاح جاهز') + hint);
+    } finally { clearTimeout(to); }
   }
 
   async function visionOrder(preferPid, avoidPid) {
     await AIHub.load();
     const rank = m => (preferPid && m.provider === preferPid) ? 0 : (avoidPid && m.provider === avoidPid) ? 9 : 1;
-    const order = (await AIHub.plan()).filter(m => (VISION[m.provider] || (() => false))(String(m.model).toLowerCase()));
-    order.sort((a, b) => rank(a) - rank(b) || b.score - a.score);
-    if (order.length) return order;
-    const loc = await localGemini();
-    if (loc) return [loc.model];
-    throw new Error('لا يوجد نموذج صور جاهز — أضف مفتاح Gemini أو Grok أو Claude من: الإعدادات ← مفاتيح الذكاء الاصطناعي');
+    const heavy = m => /(pro|reason|thinking|opus|mythos|fable)/i.test(String(m.model)) ? 1 : 0;
+    const fast = m => /gemini-2\.5-flash/.test(m.model) ? 0 : /gemini-2\.0-flash/.test(m.model) ? 1 : /flash|lite|mini|haiku/i.test(m.model) ? 2 : 4;
+    const seen = new Set(), all = [];
+    const add = xs => (xs || []).forEach(m => {
+      if (!m || !m.id || seen.has(m.id)) return;
+      if (!(VISION[m.provider] || (() => false))(String(m.model).toLowerCase())) return;
+      seen.add(m.id); all.push(m);
+    });
+    try { add(await AIHub.plan()); } catch (_) {}
+    try { add(AIHub.visionPool ? AIHub.visionPool() : []); } catch (_) {}
+    all.sort((a, b) => rank(a) - rank(b) || heavy(a) - heavy(b) || fast(a) - fast(b) || b.score - a.score);
+    if (all.length) return all;
+    throw new Error('لا يوجد نموذج صور جاهز — أضف مفتاح Gemini من: الإعدادات ← مفاتيح الذكاء الاصطناعي، وإن كان موسوماً «مرفوض» اضغط «تصفير الحالة» بجانبه');
   }
-  async function askVision(prompt, dataUrl, validate, say, preferPid, avoidPid) {
+  async function askVision(prompt, dataUrl, validate, say, preferPid, avoidPid, budgetMs) {
     const order = await visionOrder(preferPid, avoidPid);
-    return loop(order, (ent, m) => visionFetch(ent, m, prompt, dataUrl, st.cancel ? st.cancel.signal : undefined), validate, say);
+    return loop(order, (ent, m) => visionFetch(ent, m, prompt, dataUrl, st.cancel ? st.cancel.signal : undefined), validate, say, budgetMs || 240000);
   }
+  /* ★ القاضي: مقدَّم عليه مزوّد التدقيق (ديب سيك ثم غروك) على كل مزوّد قرأ الصورة، والمزوّد القارئ في آخر الطابور */
   async function askText(prompt, validate, say, needWeb, avoidPid) {
     await AIHub.load();
-    let order = (await AIHub.plan()).filter(m => !needWeb || m.grounded);
-    if (avoidPid) order = [...order.filter(m => m.provider !== avoidPid), ...order.filter(m => m.provider === avoidPid)];
-    if (!order.length) {
-      const loc = await localGemini();
-      if (loc) order = [loc.model];
-    }
-    if (!order.length) throw new Error('لا يوجد نموذج نصي جاهز للقاضٍ — أضف مفتاحاً');
-    return loop(order, (ent, m) => AIHub.call(ent, m, (m.grounded ? '' : NO_WEB) + prompt), validate, say);
+    const all = await AIHub.plan();
+    if (!all.length) throw new Error('لا يوجد نموذج نصي جاهز للقاضٍ — أضف مفتاحاً من: الإعدادات ← مفاتيح الذكاء الاصطناعي');
+    const rank = m => {
+      let v = 0;
+      const i = AUDIT_PREF.indexOf(m.provider);
+      if (i >= 0) v += 100 - i * 10;
+      if (needWeb && m.grounded) v += 30;
+      if (avoidPid && m.provider === avoidPid) v -= 400;
+      return v;
+    };
+    const order = all.slice().sort((a, b) => rank(b) - rank(a) || b.score - a.score);
+    return loop(order, (ent, m) => AIHub.call(ent, m, (needWeb && m.grounded ? '' : NO_WEB) + prompt, false, !needWeb), validate, say, 180000);
   }
 
-  /* ───────────────────────── الافتتاح والإغلاق ───────────────────────── */
+  /* ───────────────────────── الافتتاح والتصغير والإغلاق ───────────────────────── */
   async function open() {
-    if (stage && stage.isConnected) { stage.focus(); return; }
+    if (stage && stage.isConnected) {
+      /* جلسة مصغَّرة تُستعاد كما هي: الصور والأسطر والخانات المعدَّلة — بلا أي إعادة بناء */
+      if (st && st.minimized) {
+        st.minimized = false;
+        $('#modal-root').append(stage);
+        stage.style.display = '';
+        document.addEventListener('paste', onPaste);
+        chips(); drawStrip(); drawBody(); prog('');
+      }
+      stage.focus();
+      return;
+    }
     if (typeof InvoiceScanner === 'undefined') return toast('ملف الماسح غير محمّل — لازم مع الإدخال السريع', 'r');
     css();
+    let qp = {};
+    try { qp = (await DB.get('meta', 'qePrefs')) || {}; } catch (_) {}
+    if (qp.double == null) { try { const d = await DB.get('meta', 'qeDraft'); if (d && d.opts && d.opts.double != null) qp.double = !!d.opts.double; } catch (_) {} }
+    if (typeof AIHub !== 'undefined' && AIHub.load) { try { await AIHub.load(); } catch (_) {} }
+    const verify = (typeof AIHub !== 'undefined' && AIHub.getPrefs) ? AIHub.getPrefs().verify !== false : true;
     st = { photos: [], rows: [], busy: false, cancel: null, filter: 'all', q: '', mark: 0, calls: 0, judgeLabel: '',
-      opts: { double: true, web: true }, pct: +(state.settings.profitPct ?? 30), lastNew: [], inbox: false, inboxOff: null };
+      opts: { double: verify ? (qp.double != null ? !!qp.double : true) : false, web: qp.web != null ? !!qp.web : false }, pct: +(state.settings.profitPct ?? 30), lastNew: [], inbox: false, inboxOff: null, minimized: false };
     build();
     $('#modal-root').append(stage);
     document.addEventListener('paste', onPaste);
@@ -1305,10 +1460,24 @@ Output ONLY JSON:
     restoreDraft();
   }
 
+  /* ★ التصغير لا يحذف شيئاً: النافذة تُخفى والمسودة تُحفظ، وتُفتح من زر «الإدخال السريع» في الإعدادات متى شئت */
+  function minimize() {
+    if (!stage || !st) return;
+    if (st.busy && st.cancel) { try { st.cancel.abort(); } catch (_) {} }
+    st.minimized = true;
+    stage.style.display = 'none';
+    /* ★ الخروج من #modal-root إلزامي: كل اختصارات النظام تتوقف ما دام فيه طفل ولو مخفياً */
+    document.body.append(stage);
+    document.removeEventListener('paste', onPaste);
+    try { saveDraft(); } catch (_) {}
+    chips();
+    toast('صُغِّر الإدخال السريع — صورك وأسطورك محفوظة، وتُفتح من: الإعدادات ← «الإدخال السريع»', 'g');
+  }
+
   async function requestClose() {
     const un = st && st.rows ? st.rows.filter(r => !r.saved).length : 0;
     if (un) {
-      const yes = await confirmBox(`${un} صنفاً لم يُحفظ بعد — سيُحذف من النافذة (تبقى مسودة محلية تسترجعها لو فتحت الإدخال السريع من جديد). الإغلاق الآن؟`,
+      const yes = await confirmBox(`${un} صنفاً لم يُحفظ بعد — الأُمنى «تصغير» لإبقائها. الإغلاق الآن يحذفها من النافذة (تبقى مسودة محلية تسترجعها عند الفتح من جديد). الإغلاق؟`,
         { danger: true, okLabel: 'أغلق وحذف', icon: 'warn' });
       if (!yes) return;
     }
@@ -1321,7 +1490,7 @@ Output ONLY JSON:
     document.removeEventListener('paste', onPaste);
     const s = stage; stage = null; els = {}; st = null; s.remove();
   }
-  function isOpen() { return !!(stage && stage.isConnected); }
+  function isOpen() { return !!(stage && stage.isConnected && st && !st.minimized); }
 
-  return { open, close: forceClose, isOpen };
+  return { open, minimize, close: forceClose, isOpen };
 })();
