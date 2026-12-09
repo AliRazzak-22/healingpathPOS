@@ -1,0 +1,598 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>ماسح درب الشفاء</title>
+<meta name="theme-color" content="#f2f2f7">
+<meta name="color-scheme" content="light dark">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="ماسح الشفاء">
+<meta name="format-detection" content="telephone=no">
+<link rel="apple-touch-icon" href="logo-180.png">
+<link rel="icon" href="logo-180.png">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="preconnect" href="https://www.gstatic.com" crossorigin>
+<style>
+  :root {
+    color-scheme: light;
+    --bg: #f2f2f7; --c: #fff; --c2: #f2f2f7; --tx: #1c1c1e;
+    --mu: #8e8e93; --ln: #e5e5ea; --bl: #007aff;
+    --gr: #248a3d; --or: #9c5700; --rd: #d70015;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      color-scheme: dark;
+      --bg: #000; --c: #1c1c1e; --c2: #2c2c2e; --tx: #fff;
+      --mu: #98989f; --ln: #38383a; --bl: #0a84ff;
+      --gr: #30d158; --or: #ff9f0a; --rd: #ff453a;
+    }
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  [hidden] { display: none !important; }
+  html { background: var(--bg); scroll-padding-top: env(safe-area-inset-top, 0px); }
+  body {
+    margin: 0; min-height: 100vh; min-height: 100svh; color: var(--tx);
+    font: 400 16px/1.45 -apple-system, 'SF Arabic', 'Segoe UI', system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    background: radial-gradient(60% 40% at 90% 0%, #007aff12, transparent),
+      radial-gradient(50% 35% at 5% 35%, #af52de0d, transparent),
+      radial-gradient(60% 40% at 80% 95%, #34c7590a, transparent), var(--bg);
+  }
+  button, input { font: inherit; }
+  button { cursor: pointer; }
+  button:disabled, input:disabled { cursor: default; opacity: .5; }
+  button:focus-visible, input:focus-visible { outline: 3px solid var(--bl); outline-offset: 4px; }
+  .wrap { width: 100%; max-width: 520px; margin: 0 auto; padding: calc(22px + env(safe-area-inset-top, 0px)) max(16px, env(safe-area-inset-right, 0px)) calc(28px + env(safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left, 0px)); }
+  header { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+  header > div:first-of-type { flex: 1; min-width: 180px; }
+  .logo { width: 46px; height: 46px; border-radius: 13px; object-fit: cover; background: var(--c); flex: none; }
+  .logo.hide { visibility: hidden; }
+  header h1 { margin: 0; font-size: 24px; font-weight: 800; letter-spacing: -.4px; line-height: 1.3; }
+  header p { margin: 4px 0 0; font-size: 12.5px; color: var(--mu); }
+  .link { margin-inline-start: auto; display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--mu); }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--rd); flex: none; }
+  .dot.on { background: var(--gr); }
+  .mode, .pages { display: flex; align-items: center; justify-content: center; gap: 12px; background: var(--c); border: 1px solid var(--ln); border-radius: 18px; padding: 12px 14px; }
+  .mode { margin: 22px 0 0; }
+  .mlabel { font-size: 14px; font-weight: 600; color: var(--mu); padding: 6px 8px; border-radius: 9px; }
+  .mlabel.act { color: var(--bl); background: var(--c2); font-weight: 800; box-shadow: inset 0 -2px var(--bl); }
+  .sw { appearance: none; -webkit-appearance: none; position: relative; margin: 0; width: 51px; height: 32px; flex: none; border: 0; border-radius: 99px; background: #7676804d; cursor: pointer; }
+  .sw::before { content: ''; position: absolute; width: 26px; height: 26px; top: 3px; right: 3px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px #0003; transition: transform .26s cubic-bezier(.2,.8,.2,1); }
+  .sw:checked { background: var(--bl); }
+  .sw:checked::before { transform: translateX(-19px); }
+  .switch-target { display: inline-flex; align-items: center; justify-content: center; min-width: 55px; min-height: 44px; cursor: pointer; }
+  .mode-cap { margin: 9px 0 0; font-size: 12.5px; color: var(--mu); text-align: center; }
+  .mode-cap b { color: var(--bl); }
+  .pages { margin: 14px 0 0; justify-content: space-between; }
+  .pages.on { border-color: var(--bl); }
+  .pages-label { font-size: 14px; font-weight: 600; }
+  .page-cap { margin: 8px 0 0; min-height: 20px; text-align: center; font-size: 12px; color: var(--mu); }
+  .page-cap.on { color: var(--bl); }
+  main { display: flex; flex-direction: column; align-items: center; padding: 30px 0 24px; text-align: center; }
+  .shutter { position: relative; width: 180px; height: 180px; border: 0; border-radius: 50%; padding: 0; background: none; color: #fff; }
+  .shutter .ring { position: absolute; inset: 0; border-radius: 50%; border: 2px solid var(--bl); opacity: .2; }
+  .shutter .ring.r2 { inset: 11px; opacity: .45; }
+  .shutter .core { position: absolute; inset: 23px; border-radius: 50%; background: var(--bl); display: grid; place-items: center; transition: transform .15s ease; box-shadow: 0 6px 16px #007aff20; }
+  .shutter:active .core { transform: scale(.96); }
+  .shutter svg { width: 58px; height: 58px; }
+  .cta { margin: 20px 0 6px; font-size: 24px; font-weight: 800; }
+  .hint { margin: 0; font-size: 13.5px; color: var(--mu); max-width: 340px; line-height: 1.7; }
+  .gallery-btn { margin-top: 18px; background: var(--c); border: 1px solid var(--ln); color: var(--bl); font-weight: 600; font-size: 14px; min-height: 44px; padding: 11px 20px; border-radius: 14px; }
+  .gallery-btn:active, .retry:active { opacity: .65; }
+  .list { display: flex; flex-direction: column; gap: 10px; }
+  .list h2 { margin: 0 4px 2px; font-size: 18px; font-weight: 700; }
+  .item { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; background: var(--c); border: 1px solid var(--ln); border-radius: 18px; padding: 12px; }
+  .item img { width: 54px; height: 54px; border-radius: 10px; object-fit: cover; flex: none; background: var(--c2); }
+  .item .info { flex: 1; min-width: 120px; overflow-wrap: anywhere; }
+  .item .t { font-size: 13.5px; font-weight: 700; }
+  .item .s { font-size: 12.5px; margin-top: 3px; }
+  .s.up { color: var(--or); } .s.wait { color: var(--bl); } .s.done { color: var(--gr); } .s.fail { color: var(--rd); }
+  .item .bar { height: 4px; border-radius: 4px; background: var(--c2); margin-top: 7px; overflow: hidden; }
+  .item .bar i { display: block; height: 100%; width: 0; background: var(--bl); }
+  .retry { flex: none; background: var(--c2); color: var(--bl); border: 0; border-radius: 10px; font-weight: 600; font-size: 12.5px; min-height: 44px; padding: 9px 12px; }
+  .install { display: none; margin-top: 20px; padding: 12px 14px; border: 1px solid var(--ln); border-radius: 18px; background: var(--c); font-size: 12.5px; color: var(--mu); line-height: 1.8; }
+  .install.show { display: block; }
+  .install b { color: var(--tx); }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  #toast { position: fixed; left: 50%; bottom: calc(22px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%); z-index: 50; max-width: 90vw; padding: 11px 16px; border: 1px solid var(--ln); border-radius: 14px; background: var(--c); color: var(--tx); box-shadow: 0 6px 20px #0002; font-size: 13px; text-align: center; }
+  #toast.warning { border-color: var(--or); }
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <img class="logo" id="logo" src="logo-180.png" alt="" width="46" height="46" decoding="async" onerror="this.classList.add('hide')">
+    <div>
+      <h1>ماسح درب الشفاء</h1>
+      <p>صوّر الفاتورة وتصل للنظام تلقائياً</p>
+    </div>
+    <div class="link"><span class="dot" id="dot"></span><span id="linkTxt">جارٍ الاتصال</span></div>
+   </header>
+
+  <div class="mode">
+    <span class="mlabel act" id="mlScan">الماسح</span>
+    <label class="switch-target"><input class="sw" id="modeSw" type="checkbox" switch role="switch" aria-label="الإدخال السريع بدلاً من ماسح الفواتير"></label>
+    <span class="mlabel" id="mlQuick">إدخال سريع</span>
+  </div>
+  <p class="mode-cap">تصل الصور مباشرة إلى <b id="capTo">ماسح الفواتير</b></p>
+  <div class="pages" id="pagesMode">
+    <span class="pages-label" id="pagesLabel">قائمة من صفحتين</span>
+    <label class="switch-target"><input class="sw" id="pagesSw" type="checkbox" switch role="switch" aria-label="تفعيل قراءة قائمة من صفحتين" aria-describedby="pageCap"></label>
+  </div>
+  <p class="page-cap" id="pageCap" aria-live="polite">مغلق: صورة واحدة فقط</p>
+
+  <main>
+    <button class="shutter" id="shot" type="button" aria-label="تصوير الفاتورة" disabled>
+      <span class="ring"></span><span class="ring r2"></span>
+      <span class="core">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+      </span>
+    </button>
+    <p class="cta">صوّر الفاتورة</p>
+    <p class="hint">ضع الورقة على سطح مستوٍ بإضاءة جيدة. عند الالتقاط ترتفع الصورة وتُقرأ في برنامج الصيدلية دون أي خطوة أخرى.</p>
+    <button class="gallery-btn" id="pick" type="button">اختيار صورة من المعرض</button>
+    <div class="install" id="install">لتثبيت التطبيق: اضغط زر المشاركة في سفاري ثم <b>إضافة إلى الشاشة الرئيسية</b></div>
+  </main>
+
+  <section class="list" id="list" hidden>
+    <h2>آخر الصور المرسلة</h2>
+  </section>
+</div>
+
+<input class="sr" id="camIn" type="file" accept="image/*" tabindex="-1" aria-label="التقاط صورة أو اختيارها">
+<input class="sr" id="galIn" type="file" accept="image/*" tabindex="-1">
+
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+<script>
+'use strict';
+const FIREBASE_CONFIG = {
+  apiKey: "AIzaSyCtz6MiAPW5I1BDNqJXMe-q8CgOrsEfC10",
+  authDomain: "healingpath-51637.firebaseapp.com",
+  databaseURL: "https://healingpath-51637-default-rtdb.europe-west1.firebasedatabase.app",
+  projectId: "healingpath-51637",
+  storageBucket: "healingpath-51637.firebasestorage.app",
+  messagingSenderId: "247914857779",
+  appId: "1:247914857779:web:1c0e49c02d3ce6f109aa46"
+};
+
+const $ = id => document.getElementById(id);
+
+// Destination changes routing and labels, never the system palette.
+const QUICK_INBOX = 'pos/quickInbox';
+const isQuick = () => document.documentElement.classList.contains('quick');
+let pagesOn = false, draft = null, captureBusy = false, picker = null;
+const systemTheme = matchMedia('(prefers-color-scheme: dark)');
+function syncTheme() {
+  document.querySelector('meta[name="theme-color"]').content = systemTheme.matches ? '#000000' : '#f2f2f7';
+}
+syncTheme();
+if (systemTheme.addEventListener) systemTheme.addEventListener('change', syncTheme);
+else if (systemTheme.addListener) systemTheme.addListener(syncTheme);
+function applyMode(q, byUser) {
+  if (byUser && (draft || captureBusy || picker)) { updateCaptureUI(); return; }
+  document.documentElement.classList.toggle('quick', q);
+  $('modeSw').checked = q;
+  $('mlScan').classList.toggle('act', !q);
+  $('mlQuick').classList.toggle('act', q);
+  $('capTo').textContent = q ? 'الإدخال السريع' : 'ماسح الفواتير';
+  const h1 = document.querySelector('header h1'), sub = document.querySelector('header p');
+  if (h1) h1.textContent = q ? 'الإدخال السريع' : 'ماسح درب الشفاء';
+  if (sub) sub.textContent = q ? 'صوّر علبات الدواء دفعة واحدة' : 'صوّر الفاتورة وتصل للنظام تلقائياً';
+  try { localStorage.setItem('ds_inbox_dest', q ? 'quick' : 'scan'); } catch (_) {}
+  updateCaptureUI();
+  if (byUser && navigator.vibrate) navigator.vibrate(q ? [16, 45, 22] : 22);
+}
+function updateCaptureUI() {
+  const q = isQuick(), two = !q && pagesOn, waiting = !!draft;
+  const firstReady = !!(draft && draft.pages.length);
+  $('pagesMode').hidden = q;
+  $('pagesMode').classList.toggle('on', two);
+  $('modeSw').checked = q;
+  $('modeSw').disabled = waiting || captureBusy || !!picker;
+  $('pagesSw').checked = pagesOn;
+  $('pagesSw').disabled = waiting || captureBusy || !!picker;
+  $('pageCap').hidden = q;
+  $('shot').disabled = $('pick').disabled = captureBusy || !!picker;
+  for (const button of document.querySelectorAll('.retry')) button.disabled = captureBusy || !!picker;
+  $('pagesLabel').textContent = two ? 'الوضع الثنائي مفعّل' : 'قائمة من صفحتين';
+  $('pageCap').classList.toggle('on', two);
+  $('pageCap').textContent = two
+    ? (firstReady ? '١ بداية القائمة جاهزة — التقط ٢ الملحق' : 'مفعّل: ١ بداية القائمة + ٢ الملحق')
+    : 'مغلق: صورة واحدة فقط';
+  const cta = document.querySelector('.cta'), hint = document.querySelector('.hint'), shot = $('shot');
+  if (cta) cta.textContent = q ? 'صوّر العلبات' : two ? (firstReady ? 'صوّر صفحة الملحق' : 'صوّر بداية القائمة') : 'صوّر الفاتورة';
+  if (hint) hint.textContent = q
+    ? 'رصّ العلبات على سطح مستوٍ بحيث تظهر الواجهة الأمامية لكل علبة — صورة واحدة واضحة تكفي لعشرين أو ثلاثين صنفاً، وتصل مباشرة إلى «الإدخال السريع» في الحاسوب.'
+    : two
+      ? 'صوّر بداية القائمة أولاً، ثم صفحة الملحق. بعد الصورة الثانية تُرسل الصفحتان معاً ويقرأهما النظام كقائمة واحدة.'
+      : 'ضع الورقة على سطح مستوٍ بإضاءة جيدة. عند الالتقاط ترتفع الصورة وتُقرأ في برنامج الصيدلية دون أي خطوة أخرى.';
+  if (shot) shot.setAttribute('aria-label', q ? 'تصوير علبات الدواء' : two ? (firstReady ? 'تصوير صفحة الملحق' : 'تصوير بداية القائمة') : 'تصوير الفاتورة');
+}
+function setPages(on, byUser) {
+  if (draft || captureBusy || picker) { updateCaptureUI(); return; }
+  pagesOn = !!on;
+  try { localStorage.setItem('ds_scan_pages', pagesOn ? '1' : '0'); } catch (_) {}
+  updateCaptureUI();
+  if (byUser && navigator.vibrate) navigator.vibrate(18);
+}
+function toast(text, kind) {
+  const old = $('toast');
+  if (old) old.remove();
+  const el = document.createElement('div');
+  el.id = 'toast';
+  el.textContent = text;
+  el.setAttribute('role', 'status');
+  if (kind === 'b') el.className = 'warning';
+  document.body.append(el);
+  setTimeout(() => el.remove(), 3200);
+}
+$('modeSw').onchange = () => applyMode($('modeSw').checked, true);
+$('pagesSw').onchange = () => setPages($('pagesSw').checked, true);
+const INBOX = 'pos/scanInbox';
+const MAX_SIDE = 2200, QUALITY = 0.86, MAX_HISTORY = 8, MAX_UNSENT = 8;
+let db = null, ready = false, booting = false, bootTimer = null;
+const jobs = new Map();
+
+const standalone = window.navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
+if (!standalone) $('install').classList.add('show');
+if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) navigator.serviceWorker.register('./sw.js').catch(() => {});
+
+function setLink(on, txt) {
+  $('dot').classList.toggle('on', !!on);
+  $('linkTxt').textContent = txt;
+  updateCaptureUI();
+}
+
+async function boot() {
+  if (ready || booting) return;
+  booting = true;
+  clearTimeout(bootTimer);
+  try {
+    if (!firebase.apps.length) firebase.initializeApp(FIREBASE_CONFIG);
+    if (!firebase.auth().currentUser) await firebase.auth().signInAnonymously();
+    db = firebase.database();
+    ready = true;
+    setLink(false, 'جارٍ الاتصال');
+    db.ref('.info/connected').on('value', s => setLink(s.val() === true, s.val() === true ? 'متصل' : 'لا يوجد اتصال'));
+  } catch (e) {
+    console.warn(e);
+    ready = false;
+    setLink(false, 'تعذّر الاتصال');
+    bootTimer = setTimeout(boot, 6000);
+  } finally {
+    booting = false;
+  }
+}
+window.addEventListener('online', () => { if (!ready) boot(); });
+window.addEventListener('beforeunload', event => {
+  if (captureBusy || [...jobs.values()].some(job => !job.acknowledged)) {
+    event.preventDefault();
+    event.returnValue = '';
+  }
+});
+
+function loadImage(file) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file), img = new Image();
+    const cleanup = () => { URL.revokeObjectURL(url); img.onload = img.onerror = null; };
+    img.onload = () => { cleanup(); resolve(img); };
+    img.onerror = () => { cleanup(); img.src = ''; reject(new Error('bad image')); };
+    img.src = url;
+  });
+}
+function encodeCanvas(canvas, quality) {
+  return new Promise((resolve, reject) => {
+    canvas.toBlob(blob => {
+      if (!blob) { reject(new Error('image encoding failed')); return; }
+      const reader = new FileReader();
+      const cleanup = () => { reader.onload = reader.onerror = reader.onabort = null; };
+      reader.onload = () => { const result = reader.result; cleanup(); resolve(result); };
+      reader.onerror = reader.onabort = () => { cleanup(); reject(new Error('image reading failed')); };
+      try { reader.readAsDataURL(blob); }
+      catch (error) { cleanup(); reject(error); }
+    }, 'image/jpeg', quality);
+  });
+}
+async function compress(file) {
+  let img = null, c = null, t = null;
+  try {
+    img = await loadImage(file);
+    if (!img.naturalWidth || !img.naturalHeight) throw new Error('empty image');
+    const k = Math.min(1, MAX_SIDE / Math.max(img.naturalWidth, img.naturalHeight));
+    c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round(img.naturalWidth * k));
+    c.height = Math.max(1, Math.round(img.naturalHeight * k));
+    const x = c.getContext('2d');
+    if (!x) throw new Error('canvas unavailable');
+    x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height);
+    x.drawImage(img, 0, 0, c.width, c.height);
+    img.src = ''; img = null;
+    t = document.createElement('canvas');
+    const tk = Math.min(1, 108 / Math.max(c.width, c.height));
+    t.width = Math.max(1, Math.round(c.width * tk));
+    t.height = Math.max(1, Math.round(c.height * tk));
+    const tx = t.getContext('2d');
+    if (!tx) throw new Error('canvas unavailable');
+    tx.drawImage(c, 0, 0, t.width, t.height);
+    const full = await encodeCanvas(c, QUALITY);
+    c.width = c.height = 0;
+    const thumb = await encodeCanvas(t, 0.6);
+    return { full, thumb };
+  } finally {
+    if (img) img.src = '';
+    if (c) c.width = c.height = 0;
+    if (t) t.width = t.height = 0;
+  }
+}
+
+const STATUS = {
+  compressing: ['up',   'جارٍ تجهيز الصورة…'],
+  ready:      ['wait', 'صفحة البداية جاهزة — صوّر صفحة الملحق'],
+  uploading:  ['up',   'جارٍ الرفع…'],
+  new:        ['wait', 'وصلت للسحابة — بانتظار فتح الماسح في الحاسوب'],
+  processing: ['wait', 'النظام يقرأ الفاتورة…'],
+  done:       ['done', 'تمت القراءة في الحاسوب ✓'],
+  failed:     ['fail', 'فشلت القراءة — صوّر الفاتورة مرة ثانية'],
+  error:      ['fail', 'فشل الرفع']
+};
+
+function releaseImages(job) {
+  delete job.file;
+  delete job.full;
+  job.pages = [];
+}
+function removeJob(job) {
+  if (job.stopListening) job.stopListening();
+  releaseImages(job);
+  if (job.el) job.el.remove();
+  job.el = null; job.thumb = '';
+  jobs.delete(job.id);
+  $('list').hidden = jobs.size === 0;
+}
+function pruneHistory() {
+  // Only acknowledged uploads may be evicted; never hide an unsent draft or retry.
+  const history = [...jobs.values()].filter(job => job.acknowledged && !job.writing);
+  while (history.length > MAX_HISTORY) removeJob(history.shift());
+}
+function draw(job) {
+  if (!jobs.has(job.id)) return;
+  let el = job.el;
+  if (!el) {
+    el = job.el = document.createElement('div');
+    el.className = 'item';
+    el.innerHTML = '<img alt=""><div class="info"><div class="t"></div><div class="s" role="status"></div><div class="bar"><i></i></div></div>';
+    const list = $('list');
+    list.hidden = false;
+    list.insertBefore(el, list.children[1] || null);
+  }
+  const preview = el.querySelector('img');
+  preview.hidden = !job.thumb;
+  if (job.thumb && preview.getAttribute('src') !== job.thumb) preview.src = job.thumb;
+  el.querySelector('.t').textContent = (job.twoPage ? 'قائمة صفحتين • ' : '') +
+    (job.inbox === QUICK_INBOX ? 'إدخال سريع • ' : 'الماسح • ') + job.time;
+  const [cls, txt] = STATUS[job.status] || STATUS.error;
+  const QTXT = (job.inbox || INBOX) === QUICK_INBOX
+    ? { new: 'وصلت للسحابة — بانتظار فتح «الإدخال السريع» في الحاسوب', processing: 'الإدخال السريع يقرأ العلبات…', done: 'تمت القراءة في الإدخال السريع ✓', failed: 'فشلت قراءة العلبات — صوّرها من جديد' } : null;
+  const s = el.querySelector('.s');
+  s.className = 's ' + cls; s.textContent = job.message || (QTXT && QTXT[job.status]) || txt;
+  el.querySelector('.bar').style.display = job.status === 'uploading' ? '' : 'none';
+  el.querySelector('.bar i').style.width = (job.progress || 0) + '%';
+  for (const old of el.querySelectorAll('.retry')) old.remove();
+  const action = (text, run) => {
+    const b = document.createElement('button');
+    b.className = 'retry'; b.type = 'button'; b.textContent = text;
+    b.disabled = captureBusy || !!picker || !!job.writing;
+    b.onclick = run; el.append(b);
+  };
+  if (job.watchError) action('تحديث الحالة', () => watchStatus(job));
+  if (job.status === 'error') action(job.file ? 'إعادة التجهيز' : 'إعادة الرفع',
+    () => job.file ? retryCompression(job) : upload(job));
+  if (job.status === 'error' || (draft === job && job.status === 'ready')) action('إلغاء', () => cancelDraft(job));
+}
+
+function watchStatus(job) {
+  if (!job.acknowledged || job.finished || !jobs.has(job.id)) return;
+  if (job.stopListening) job.stopListening();
+  job.watchError = false; delete job.message;
+  const ref = db.ref((job.inbox || INBOX) + '/' + job.id);
+  const statusRef = ref.child('status'), messageRef = ref.child('message');
+  let active = true;
+  const listeners = [];
+  const stop = () => {
+    active = false;
+    for (const [child, listener] of listeners) child.off('value', listener);
+    listeners.length = 0;
+    job.stopListening = null;
+  };
+  job.stopListening = stop;
+  const onError = error => {
+    if (!active) return;
+    console.warn(error); stop();
+    job.watchError = true;
+    job.message = 'تم الرفع، وتعذّرت متابعة الحالة — حاول تحديثها';
+    draw(job);
+  };
+  const listen = (child, listener) => {
+    if (!active) return;
+    // Register cleanup before on(): cached Firebase callbacks may run immediately.
+    listeners.push([child, listener]);
+    child.on('value', listener, onError);
+  };
+  try {
+    listen(messageRef, snapshot => {
+      if (!active) return;
+      job.message = typeof snapshot.val() === 'string' ? snapshot.val() : '';
+      draw(job);
+    });
+    listen(statusRef, snapshot => {
+      if (!active) return;
+      const status = snapshot.val();
+      const rank = { new: 0, processing: 1, done: 2, failed: 2 };
+      if (!(status in rank) || rank[status] < (rank[job.status] ?? -1)) return;
+      job.status = status;
+      if (status === 'done' || status === 'failed') {
+        job.finished = true;
+        stop();
+        // Read only the final small message, not the image-bearing parent node.
+        messageRef.once('value').then(s => {
+          if (jobs.has(job.id)) { job.message = typeof s.val() === 'string' ? s.val() : ''; draw(job); }
+        }).catch(() => {});
+      }
+      draw(job);
+    });
+  } catch (error) { onError(error); }
+  draw(job);
+}
+async function upload(job) {
+  if (job.writing || job.preparing || job.acknowledged || !jobs.has(job.id)) return;
+  if (!ready) { job.status = 'error'; job.message = 'تعذّر الاتصال — أعد الرفع عند الاتصال'; draw(job); boot(); return; }
+  const pages = job.pages;
+  if (pages.length !== (job.twoPage ? 2 : 1) || pages.some(p => !p.full)) {
+    job.status = 'error'; draw(job); return;
+  }
+  job.writing = true;
+  job.pageCount = pages.length;
+  job.status = 'uploading'; job.progress = 35; delete job.message; draw(job);
+  let timer = null;
+  try {
+    const ref = db.ref((job.inbox || INBOX) + '/' + job.id);
+    // A timed-out Firebase set is still queued. Do not unlock a duplicate write.
+    timer = setTimeout(() => {
+      if (job.writing) {
+        job.message = 'بانتظار تأكيد الرفع — أبقِ الصفحة مفتوحة وتحقق من الاتصال';
+        draw(job);
+      }
+    }, 45000);
+    await ref.set({
+      id: job.id,
+      status: 'new',
+      createdAt: job.createdAt,
+      device: 'phone',
+      dest: (job.inbox || INBOX) === QUICK_INBOX ? 'quick' : 'scan',
+      image: pages[0].full,
+      images: pages.length > 1 ? pages.map(p => p.full) : null,
+      thumb: pages[0].thumb,
+      pageCount: pages.length
+    });
+    job.acknowledged = true;
+    job.progress = 100; job.status = 'new'; delete job.message;
+    // Release the original Files and OCR data; retain only the tiny preview.
+    pages.length = 0;
+    releaseImages(job);
+    watchStatus(job);
+  } catch (e) {
+    console.warn(e);
+    if (!job.acknowledged) { job.status = 'error'; job.message = ''; }
+    draw(job);
+  } finally {
+    if (timer) clearTimeout(timer);
+    job.writing = false;
+    draw(job);
+    pruneHistory();
+  }
+}
+
+function makeJob(twoPage, inbox = isQuick() ? QUICK_INBOX : INBOX) {
+  const id = (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2, 10));
+  const d = new Date();
+  const job = { id, createdAt: d.getTime(), twoPage: !!twoPage, pages: [], status: 'compressing', progress: 0, thumb: '',
+    inbox, time: d.toLocaleTimeString('ar-IQ', { hour: '2-digit', minute: '2-digit' }) };
+  jobs.set(id, job);
+  return job;
+}
+async function prepareJob(job, file) {
+  if (!file || captureBusy || picker || job.preparing || job.writing || job.acknowledged || !jobs.has(job.id)) return;
+  captureBusy = job.preparing = true;
+  job.file = file; job.status = 'compressing'; job.progress = 0; delete job.message;
+  draw(job); updateCaptureUI();
+  let complete = false;
+  try {
+    const p = await compress(file);
+    job.pages.push(p); job.thumb = job.pages[0].thumb; job.pageCount = job.pages.length;
+    delete job.file;
+    complete = job.pages.length === (job.twoPage ? 2 : 1);
+    if (complete) {
+      if (draft === job) draft = null;
+    } else {
+      job.status = 'ready';
+    }
+    if (navigator.vibrate) navigator.vibrate(30);
+  } catch (e) {
+    console.warn(e);
+    job.status = 'error';
+    job.message = 'تعذّر تجهيز الصورة — أعد المحاولة أو اختر صورة بصيغة JPEG أو PNG';
+  } finally {
+    captureBusy = job.preparing = false;
+    draw(job); updateCaptureUI();
+  }
+  if (complete) void upload(job);
+}
+function retryCompression(job) { return prepareJob(job, job.file); }
+function cancelDraft(job) {
+  if (captureBusy || picker || job.writing || job.acknowledged) return;
+  if (draft !== job && job.status !== 'error') return;
+  if (draft === job) draft = null;
+  removeJob(job);
+  updateCaptureUI();
+}
+function hasRoom() {
+  return [...jobs.values()].filter(job => !job.acknowledged).length < MAX_UNSENT;
+}
+async function handleFile(file, selection) {
+  if (!file || captureBusy || picker) return;
+  if (file.type && !file.type.startsWith('image/')) { toast('اختر ملف صورة', 'b'); return; }
+  const two = selection ? selection.two : !isQuick() && pagesOn;
+  const inbox = selection ? selection.inbox : isQuick() ? QUICK_INBOX : INBOX;
+  if (!draft && !hasRoom()) { toast('أكمل رفع الصور المعلّقة قبل إضافة صورة أخرى', 'b'); return; }
+  if (two && draft && draft.pages.length >= 2) return;
+  const job = two ? (draft || (draft = makeJob(true, inbox))) : makeJob(false, inbox);
+  await prepareJob(job, file);
+}
+
+const cam = $('camIn'), gal = $('galIn');
+let pickerTimer = null;
+function closePicker(input) {
+  if (picker !== input) return;
+  clearTimeout(pickerTimer);
+  picker = null;
+  updateCaptureUI();
+}
+function openPicker(input) {
+  if (captureBusy || picker) return;
+  if (!draft && !hasRoom()) { toast('أكمل رفع الصور المعلّقة قبل إضافة صورة أخرى', 'b'); return; }
+  input.selection = { two: !isQuick() && pagesOn, inbox: isQuick() ? QUICK_INBOX : INBOX };
+  picker = input;
+  input.value = '';
+  updateCaptureUI();
+  try { input.click(); } catch (_) { closePicker(input); }
+}
+$('shot').onclick = () => openPicker(cam);
+$('pick').onclick = () => openPicker(gal);
+for (const input of [cam, gal]) {
+  input.oncancel = () => closePicker(input);
+  input.onchange = () => {
+    const file = input.files[0], selection = input.selection;
+    input.value = ''; // Do not retain the original photo in the native input.
+    closePicker(input);
+    void handleFile(file, selection);
+  };
+}
+// Older browsers may not emit the file-input cancel event.
+window.addEventListener('focus', () => {
+  const input = picker;
+  if (input) pickerTimer = setTimeout(() => closePicker(input), 1000);
+});
+
+pagesOn = false;
+applyMode(false);
+try { localStorage.removeItem('ds_scan_pages'); } catch (_) {}
+boot();
+</script>
+</body>
+</html>

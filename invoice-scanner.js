@@ -6,15 +6,27 @@
    • جدول مراجعة قابل للتعديل → استيراد مباشر إلى قائمة الشراء
    ═══════════════════════════════════════════════════════════════ */
 window.InvoiceScanner = (() => {
+  let mounted = null;
 
   
   const PROMPT = `You are an expert pharmaceutical invoice OCR system for an Iraqi pharmacy.
-Analyze this invoice image and extract EVERY product line item.
+Analyze the attached invoice page image(s) and extract EVERY product line item into ONE combined invoice.
+When TWO pages are supplied, page 1 contains the first items and page 2 is its continuation/appendix. Read both in order, keep every distinct line, and never repeat a line just because it appears in a table header or footer. Prefer supplier and list_no from page 1; use page 2 only when page 1 does not show them.
 Return ONLY a JSON object (no markdown, no explanation) in this exact shape:
-{"supplier":"","list_no":"","items":[{"name":"","sci":"","dose_value":"","dose_unit":"","form":"","expiry":"","company":"","quantity":0,"bonus_qty":0,"bonus_on":"","unit_price":0,"total":0}]}
-Header rules — both are printed at the TOP of the sheet, outside the item table, and are the most valuable data on the page:
+{"supplier":"","list_no":"","invoice_date":"","invoice_time":"","previous_debt":null,"current_debt":null,"debt_evidence":"","debt_page":1,"debt_confidence":"","items":[{"name":"","sci":"","dose_value":"","dose_unit":"","form":"","expiry":"","company":"","quantity":0,"bonus_qty":0,"bonus_on":"","unit_price":0,"total":0,"read":""}]}
+Header rules — both are printed at the TOP of the first sheet, outside the item table, and are the most valuable data on the invoice:
+- invoice_date: the supplier's PRINTED list date near the list number (usually top-left), normalized to YYYY-MM-DD. Never use today's date or the scan date. Use "" when absent.
+- invoice_time: the PRINTED list clock time beside that date/number in 24-hour HH:mm format. Never use the scan/upload time. Use "" when absent. If only the date is printed, keep invoice_date and leave invoice_time empty.
 - supplier: the wholesaler name exactly as printed. Keep its own script (Arabic stays Arabic, English stays English). Copy ONLY the name — no address, phone, date, slogan or logo text. Use "" when absent.
 - list_no: the list / bill number printed at the top after words like رقم القائمة، قائمة رقم، سند رقم، رقم الفاتورة، INV NO، BILL NO، INVOICE NO، NO:. Output digits only exactly as printed (Arabic-Indic ١٢٣ is fine), e.g. "154". Never use a date, a phone number or a money total as list_no. Use "" when absent.
+Debt rules — read the account summary near the BOTTOM of the invoice, beside or below the final money total:
+- previous_debt: the supplier's balance BEFORE this invoice. Labels include الدين السابق، الدين القديم، الرصيد السابق، حساب سابق، previous balance، old balance، previous debt، brought forward، credit from last bill. Output a plain number or null. Zero is a valid value; never convert an explicit zero to null.
+- current_debt: the balance AFTER adding this invoice, labels such as الدين الحالي، الدين الجديد، الرصيد الحالي، إجمالي الدين، current balance، new balance، total debt، balance after. Output a plain number or null.
+- Never use the invoice grand total, amount paid, or a product line total as either debt. If both printed balances exist, current_debt normally equals previous_debt plus this invoice's net total; use this only to detect a doubtful read, never to invent a missing printed balance.
+- debt_evidence: copy the complete printed debt-summary text verbatim, including both labels and amounts. This is required for manual review.
+- debt_page: the supplied page number (1 or 2) containing the printed debt summary. Use 1 when there is only one page.
+- debt_confidence: your own reading confidence for the debt values: "high", "medium", or "low". Use "low" when the text is blurred, cropped, or ambiguous. Never guess a numeric confidence.
+- Ignore other footer content, but NEVER ignore these debt balances merely because they are in the footer.
 Splitting rules — these are the most important rules:
 - Every printed strength and dosage form belongs to its OWN field, NEVER inside "name".
   "GLUCOPHAGE 850 MG TAB" -> name:"Glucophage", dose_value:"850", dose_unit:"mg", form:"Tab".
@@ -31,12 +43,13 @@ Field rules:
 - sci: scientific (generic) name if printed, else "".
 - expiry: printed expiry for this line normalized to "YYYY-MM", else "".
 - company: manufacturer/brand owner as printed, else "".
+- read: copy the COMPLETE printed product line verbatim, including trade/scientific name, manufacturer, strength, dosage form, pack size, quantity and price. This raw line is retained for deterministic token auditing and must never be replaced by a summary.
 - quantity: PAID pieces only (the bonus pieces must NOT be inside it). unit_price: price per paid piece. total: line total. Plain numbers, 0 when unreadable.
 Bonus rules:
 - Written inline like "10+1", "12(1)", "24+2 free": quantity = the paid number, bonus_qty = the free number.
 - Printed on its own line (under words like BONUS, FREE, GIFT, OFFER, هدية, مجاني, بونص) or a line that has quantity but NO unit_price and NO total: keep it as a line with unit_price 0, total 0, bonus_qty = its free pieces, bonus_on = the brand name of the paid line it belongs to (same brand, usually the line above).
 - Never count bonus pieces as purchased quantity and never invent a price for a bonus line.
-Ignore footers, item-table numbers, taxes, shipping and any non-product line. Never invent a product that is not printed.
+Ignore other footers, item-table numbers, taxes, shipping and any non-product line. Never invent a product that is not printed.
 Output must start with { and end with } and nothing else.`;
 
   /* تطبيع النص: توحيد الهمزات والتاء والياء + إزالة التشكيل والرموز — لمطابقة دقيقة */
@@ -240,6 +253,99 @@ Output must start with { and end with } and nothing else.`;
     };
     (state.settings.companies || []).forEach(c => c && add(c.name));
     return o;
+  }
+  const FORM_LABEL = { tab: 'Tab', cap: 'Cap', amp: 'Amp', vial: 'Vial', syrup: 'Syrup', susp: 'Susp', drops: 'Drops', cream: 'Cream', oint: 'Oint', gel: 'Gel', supp: 'Supp', sachet: 'Sachet', spray: 'Spray', inhaler: 'Inhaler', patch: 'Patch', infusion: 'Infusion', solution: 'Solution', rotacap: 'Rotacap', mdi: 'MDI', odt: 'ODT', film: 'Film', pessary: 'Pessary', kit: 'Kit', gum: 'Gum' };
+  const NAME_NOISE = new Set(['box', 'boxes', 'pack', 'packs', 'packet', 'strip', 'strips', 'pc', 'pcs', 'piece', 'pieces', 'qty', 'quantity', 'price', 'total', 'exp', 'expiry', 'bonus', 'free', 'gift', 'offer', 'invoice', 'list', 'no']);
+  function companyWordSet(company) {
+    const out = new Set();
+    [company, ...(state.settings.companies || []).map(c => c && c.name)].filter(Boolean).forEach(value => {
+      norm(value).split(' ').forEach(w => { if (w.length >= 3) out.add(w); });
+    });
+    return out;
+  }
+  function isCompanyOnly(name, company = '') {
+    const key = norm(name);
+    if (!key) return true;
+    const phrases = [company, ...(state.settings.companies || []).map(c => c && c.name)].map(norm).filter(Boolean);
+    if (phrases.some(p => p === key || (key.split(' ').length === 1 && (p.includes(key) || key.includes(p))))) return true;
+    const words = companyWordSet(company);
+    return key.split(' ').every(w => words.has(w));
+  }
+  function medicineName(value, company = '') {
+    const companyWords = companyWordSet(company);
+    return String(value || '')
+      .replace(BRACKET_RE, ' ').replace(STRENGTH_RE, ' ').replace(FORMTXT_RE, ' ')
+      .split(/\s+/)
+      .map(w => w.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, ''))
+      .filter(w => {
+        const key = norm(w);
+        return key && !NUM_TOK.test(key) && !companyWords.has(key) && !NAME_NOISE.has(key);
+      })
+      .join(' ').trim();
+  }
+  function lineEvidence(it) {
+    const out = [];
+    const add = value => { const s = String(value || '').trim(); if (s && !out.includes(s)) out.push(s); };
+    add(it.read); add(it.rawLine); add(it.name); add(it.sci); add(lineDose(it)); add(it.form); add(it.company);
+    Object.values((it && it.src) || {}).forEach(x => {
+      if (!x) return;
+      add(x.read); add(x.rawLine); add(x.name); add(x.sci); add(x.dose || (String(x.doseV || '') + String(x.doseU || ''))); add(x.form); add(x.company);
+    });
+    return out;
+  }
+  function auditLine(it) {
+    if (!it || typeof it !== 'object') return it;
+    const evidence = lineEvidence(it);
+    const text = unitize(evidence.join(' '));
+    const doses = doseList(text), forms = formSet(text), companyWords = companyWordSet(it.company);
+    const before = { name: String(it.name || ''), dose: lineDose(it), form: String(it.form || '') };
+    let doseRecovered = false, formRecovered = false, recoveredName = '';
+    if (!lineDose(it) && doses.length) {
+      if (doses.length === 1) {
+        it.doseV = String(doses[0].v); it.doseU = doses[0].u; doseRecovered = true;
+      } else if (doses.length === 2 && doses[0].u === doses[1].u) {
+        it.doseV = String(doses[0].v) + '/' + String(doses[1].v); it.doseU = doses[0].u; doseRecovered = true;
+      }
+      it.dose = String(it.doseV || '') + String(it.doseU || '');
+    }
+    if (!formKey(it.form) && forms.size === 1) {
+      it.form = FORM_LABEL[[...forms][0]] || [...forms][0]; formRecovered = true;
+    }
+    if (!it.manual && !it.nameTouched && isCompanyOnly(it.name, it.company)) {
+      const candidates = [it.read, it.rawLine, ...Object.values((it && it.src) || {}).flatMap(x => [x && x.read, x && x.name])];
+      recoveredName = candidates.map(v => medicineName(v, it.company)).filter(Boolean)
+        .sort((a, b) => b.length - a.length)[0] || '';
+      if (recoveredName && !isCompanyOnly(recoveredName, it.company)) it.name = recoveredName;
+    }
+    const tokens = text.split(/\s+/).filter(Boolean).slice(0, 120).map(token => {
+      const role = doseList(token).length ? 'strength' : formSet(token).size ? 'form'
+        : companyWords.has(norm(token)) ? 'company' : MOD_MAP[norm(token)] ? 'modifier'
+        : NUM_TOK.test(norm(token)) ? 'number' : 'name';
+      return { token, role };
+    });
+    it.audit = { version: 1, evidence: evidence.join('\n').slice(0, 2400), tokens, before,
+      recoveredName, doseRecovered, formRecovered, dose: lineDose(it), form: String(it.form || '') };
+    it.audited = true;
+    return it;
+  }
+  function matchAuditedNames(it) {
+    const dose = lineDose(it);
+    const names = [...new Set([it.name, it.audit && it.audit.recoveredName, medicineName(it.read, it.company),
+      ...Object.values((it && it.src) || {}).flatMap(x => [x && x.name, x && x.read])]
+      .map(v => medicineName(v, it.company)).filter(Boolean))];
+    const pool = new Map();
+    let best = null;
+    names.forEach((name, index) => {
+      const rows = matchList(name, it.company, dose, it.form, it.sci, it.price);
+      rows.forEach(row => {
+        const old = pool.get(row.p.id);
+        if (!old || row.score > old.score) pool.set(row.p.id, row);
+      });
+      const score = rows.length ? rows[0].score : -1;
+      if (!best || score > best.score || (score === best.score && index === 0)) best = { name, rows, score };
+    });
+    return { name: best ? best.name : String(it.name || ''), rows: best ? best.rows : [],
+      all: [...pool.values()].sort((a, b) => b.score - a.score || a.p.brandName.length - b.p.brandName.length).slice(0, 8) };
   }
   const profCache = new WeakMap();
   function sigOf(p) {
@@ -477,26 +583,51 @@ Output must start with { and end with } and nothing else.`;
   /* السطر قد يحمل الجرعة نصاً في «dose» أو مقسومة في «doseV/doseU» (الإدخال السريع) — كلاهما يُقرأ */
   const lineDose = it => String(it.dose || '').trim() || (String(it.doseV || '').trim() + String(it.doseU || '').trim());
   function autoLink(it) {
+    if (!it.audited) auditLine(it);
+    if (it.manual) {
+      it.productId = it.forceNew ? null : (it.productId || null);
+      it.conf = it.forceNew ? 'new' : (it.productId ? 'hi' : 'ask');
+      return prodForRow(it);
+    }
+    const setMatch = id => {
+      if (id !== it.productId) {
+        it.productPatch = null; it.extraBarcodes = []; it.saleTouched = false; it.unitIdx = null;
+      }
+      it.productId = id;
+    };
     const sp = specialTarget(it);                       /* ★ الأصناف الثابتة تسبق كل تحليل */
     if (sp) {
       it.special = sp.why; it.splitPack = !!sp.split; it.pieces = +sp.pieces || 0;
       it.marks = { name: 70, company: null, sci: null, dose: null, form: null, mod: null, special: sp.why };
       it.alts = [sp.id]; it.ambiguous = false;
-      if (!it.forceNew) { it.productId = sp.id; it.conf = 'hi'; return findProd(sp.id); }
-      it.productId = null; it.conf = 'new'; return null;
+      if (!it.forceNew) { setMatch(sp.id); it.conf = 'hi'; return findProd(sp.id); }
+      setMatch(null); it.conf = 'new'; return null;
     }
     it.special = ''; it.splitPack = false; it.pieces = 0;
     const dt = lineDose(it);
-    const ls = matchList(it.name, it.company, dt, it.form, it.sci, it.price);
-    it.marks = ls.length ? ls[0].marks : null;
-    it.alts = ls.slice(0, 8).map(o => o.p.id);
-    const m = bestMatch(it.name, it.company, dt, it.form, it.sci, it.price);
-    it.ambiguous = !m && ls.length > 1;
-    if (!it.forceNew) it.productId = m ? m.id : null;
-    const k = ls[0] && ls[0].marks;
-    it.conf = m ? (k && k.name >= 60 && (k.dose === true || k.sci) && (k.company || k.form === true) ? 'hi' : 'mid')
-      : (ls.length ? 'ask' : 'new');
-    return it.productId ? findProd(it.productId) : null;
+    const found = matchAuditedNames(it);
+    const ls = found.rows;
+    const m = !it.forceNew ? bestMatch(found.name, it.company, dt, it.form, it.sci, it.price) : null;
+    const learned = !it.forceNew ? learnedProduct(it) : null;
+    const chosen = learned && learned.e.origin === 'manual' ? learned.p : (m || (learned && learned.p) || null);
+    const learnedUsed = !!(learned && chosen && chosen.id === learned.p.id);
+    if (chosen) setMatch(chosen.id); else if (it.forceNew) setMatch(null);
+    const chosenRow = chosen && found.all.find(row => row.p.id === chosen.id);
+    it.marks = chosenRow ? chosenRow.marks : learnedUsed ? {
+      name: 70, company: it.company ? companyBonus(chosen, it.company) >= 10 : null,
+      sci: it.sci ? sciBonus(chosen, it.sci) >= 22 : null,
+      dose: dt ? true : null, form: it.form && formKey(chosen.form) ? formKey(it.form) === formKey(chosen.form) : null,
+      mod: null, learned: true,
+    } : (ls.length ? ls[0].marks : null);
+    if (learnedUsed) it.marks = { ...(it.marks || {}), learned: true };
+    it.alts = [...new Set([...found.all.map(o => o.p.id), ...(learned ? [learned.p.id] : [])])].slice(0, 8);
+    it.ambiguous = !chosen && (found.all.length > 1 || !!learned);
+    const k = it.marks;
+    it.conf = chosen ? (learnedUsed && learned.e.origin === 'manual' ? 'hi'
+      : (learnedUsed && !m ? 'mid'
+        : (k && k.name >= 60 && (k.dose === true || k.sci) && (k.company || k.form === true) ? 'hi' : 'mid')))
+      : (found.all.length ? 'ask' : 'new');
+    return chosen;
   }
 
   /* ★ بونص الورقة («10+1» أو صف مجاني بلا سعر): يبقى سطر شراء واحداً ونسأل مرة واحدة —
@@ -535,8 +666,6 @@ Output must start with { and end with } and nothing else.`;
   /* ★ صنف جديد من الماسح — الاسم: التجاري + الجرعة + الشكل (إنكليزي LTR)، والجرعة رقم + وحدة كما في صفحة الصنف،
      والشركة لا تدخل حقل الاسم أبداً. الصنف الموجود لا يُلمَس هنا: زيادته ومتوسط تكلفتهما تحدث في «حفظ قائمة الشراء» */
   const pkInt = v => Math.max(0, Math.round(+v || 0));
-  const PK_KEYS = ['uBig', 'nMid', 'uMid', 'nSmall', 'uSmall', 'sale'];
-  const pkKey = k => PK_KEYS.includes(k);
   const baseF = us => (us || []).reduce((x, u) => x * Math.max(1, +u.perNext || 1), 1);
   const unitIdxOf = (it, p) => Math.max(0, Math.min((p.units || []).length - 1, +it.unitIdx || 0));
   /* التعبئة كما يبنيها الإدخال السريع: الكبرى أولاً والصغرى أخيراً، وperNext = عدد الأصغر داخل الأكبر.
@@ -549,6 +678,165 @@ Output must start with { and end with } and nothing else.`;
     if (mid && nMid > 1 && nSmall > 1) return [{ name: big || 'كرتون', perNext: nMid }, { name: mid, perNext: nSmall }, small];
     if (big && nMid > 1) return [{ name: big, perNext: nMid }, small];
     return [small];
+  }
+  const scannerProfit = () => {
+    const v = +(state.settings.profitPct ?? 30);
+    return Number.isFinite(v) ? v : 30;
+  };
+  const scannerPk = it => it.pk || (it.pk = { uBig: '', nMid: '', uMid: '', nSmall: '', uSmall: 'قطعة', sale: '' });
+  const scannerUnits = it => pkUnits(scannerPk(it)) || [{ name: 'قطعة', perNext: 1 }];
+  const prodForRow = it => (!it.forceNew && it.productId) ? findProd(it.productId) : null;
+  const scannerRowUnits = (it, p) => p
+    ? (it.productPatch && Array.isArray(it.productPatch.units) && it.productPatch.units.length ? it.productPatch.units : p.units)
+    : scannerUnits(it);
+  const scannerRowProduct = (it, p) => p && it.productPatch && Array.isArray(it.productPatch.units) && it.productPatch.units.length
+    ? { ...p, units: it.productPatch.units } : p;
+  const scannerUnitIdxOf = (it, p) => Math.max(0, Math.min(scannerRowUnits(it, p).length - 1, +it.unitIdx || 0));
+  const scannerBarcodeOf = p => String((p && p.barcodes || [])[0] || '').trim();
+  const scannerBarcodeList = it => {
+    const p = prodForRow(it);
+    const raw = p
+      ? (it.productPatch && Array.isArray(it.productPatch.barcodes) ? it.productPatch.barcodes : p.barcodes || [])
+      : [String(it.barcode || '').trim(), ...(it.extraBarcodes || [])];
+    return [...new Set(raw.map(b => String(b || '').trim()).filter(Boolean))];
+  };
+  const scannerSetBarcodeList = (it, list) => {
+    const codes = [...new Set((list || []).map(b => String(b || '').trim()).filter(Boolean))];
+    const p = prodForRow(it);
+    if (p) {
+      it.productPatch = it.productPatch || {};
+      it.productPatch.barcodes = codes;
+    } else {
+      it.barcode = codes[0] || '';
+      it.extraBarcodes = codes.slice(1);
+    }
+    return codes;
+  };
+  const scannerBarcodeConflict = (it, raw, rows = []) => {
+    const code = String(raw || '').trim().toLowerCase();
+    if (!code) return false;
+    const own = prodForRow(it);
+    if (state.products.some(p => !p.deleted && (!own || p.id !== own.id)
+      && (p.barcodes || []).some(b => String(b).trim().toLowerCase() === code))) return true;
+    return rows.some(other => other !== it && (!own || !prodForRow(other) || prodForRow(other).id !== own.id)
+      && scannerBarcodeList(other).some(b => b.toLowerCase() === code));
+  };
+  function scannerCostBase(it, p) {
+    const price = Math.max(0, +it.price || 0);
+    if (price > 0) return p ? price / unitFactor(scannerRowProduct(it, p), scannerUnitIdxOf(it, p)) : price / baseF(scannerUnits(it));
+    const rp = scannerRowProduct(it, p);
+    return rp ? costPerUnit(rp, rp.units.length - 1) : 0;
+  }
+  const scannerPct = (cost, sale) => cost > 0 ? Math.round(((+sale || 0) / cost - 1) * 1000) / 10 : 0;
+  function scannerSuggestedSale(it) {
+    const cost = scannerCostBase(it, prodForRow(it));
+    return cost > 0 ? Math.round(cost * (1 + scannerProfit() / 100)) : 0;
+  }
+  function scannerPkFromUnits(units) {
+    const us = (units || []).map(u => ({ ...u }));
+    if (us.length < 2) return { uBig: '', nMid: '', uMid: '', nSmall: '', uSmall: us[0]?.name || 'قطعة', sale: '' };
+    if (us.length === 2) return { uBig: us[0].name, nMid: us[0].perNext, uMid: '', nSmall: '', uSmall: us[1].name, sale: '' };
+    return { uBig: us[0].name, nMid: us[0].perNext, uMid: us[1].name, nSmall: us[1].perNext, uSmall: us[us.length - 1].name, sale: '' };
+  }
+  if (typeof document !== 'undefined') {
+    const closeUnitMenus = () => {
+      if (document.activeElement?.classList.contains('sc-pack-unit')) return;
+      document.querySelectorAll('.sc-unit-menu.show').forEach(el => el.classList.remove('show'));
+    };
+    document.addEventListener('scroll', closeUnitMenus, true);
+    document.addEventListener('wheel', () => document.querySelectorAll('.sc-unit-menu.show').forEach(el => el.classList.remove('show')), { passive: true });
+    window.addEventListener('resize', closeUnitMenus);
+  }
+  function scannerUnitCombo(value, label, onPick, extra = []) {
+    const input = h('input', { class: 'sc-pack-unit', value: value || '', placeholder: label, dir: 'auto', autocomplete: 'off', 'aria-label': label });
+    const wrap = h('div', { class: 'sc-unit-combo' }, input);
+    const menu = h('div', { class: 'sc-unit-menu', role: 'listbox' });
+    document.body.append(menu);
+    let hideTimer = null;
+    const close = () => { clearTimeout(hideTimer); menu.classList.remove('show'); };
+    const scheduleHide = () => { clearTimeout(hideTimer); hideTimer = setTimeout(close, 120); };
+    const draw = (showAll = false) => {
+      const q = input.value.trim().toLowerCase();
+      const names = [...new Set([...(state.settings.unitNames || []), 'قطعة', 'شريط', 'باكيت', 'كرتون', 'علبة', ...extra, value].filter(Boolean))];
+      const matches = names.filter(name => showAll || !q || name.toLowerCase().includes(q));
+      menu.innerHTML = '';
+      matches.forEach(name => menu.append(h('button', {
+        type: 'button', role: 'option', class: 'sc-unit-option' + (name === input.value.trim() ? ' selected' : ''),
+        onpointerdown: e => e.preventDefault(),
+        onclick: () => { input.value = name; onPick(name); close(); }
+      }, name, name === input.value.trim() ? h('span', {}, '✓') : null)));
+      if (q && !names.some(name => name.toLowerCase() === q)) menu.append(h('button', {
+        type: 'button', role: 'option', class: 'sc-unit-option custom',
+        onpointerdown: e => e.preventDefault(),
+        onclick: () => { onPick(input.value.trim()); close(); }
+      }, `استخدام «${input.value.trim()}»`));
+      if (!matches.length && !q) menu.append(h('div', { class: 'sc-unit-empty' }, 'اكتب اسم تعبئة جديداً'));
+    };
+    const open = () => {
+      document.querySelectorAll('.sc-unit-menu.show').forEach(el => el.classList.remove('show'));
+      clearTimeout(hideTimer); draw(true);
+      menu.classList.add('show'); menu.style.visibility = 'hidden';
+      const r = input.getBoundingClientRect(), width = Math.max(180, r.width);
+      menu.style.width = Math.min(width, innerWidth - 16) + 'px';
+      menu.style.left = Math.max(8, Math.min(innerWidth - Math.min(width, innerWidth - 16) - 8, r.left)) + 'px';
+      const height = menu.getBoundingClientRect().height;
+      menu.style.top = (r.bottom + height + 8 > innerHeight ? Math.max(8, r.top - height - 4) : r.bottom + 4) + 'px';
+      menu.style.visibility = '';
+    };
+    input.addEventListener('focus', open);
+    input.addEventListener('click', open);
+    input.addEventListener('input', () => { onPick(input.value.trim()); if (menu.classList.contains('show')) draw(); });
+    input.addEventListener('change', () => {
+      const name = input.value.trim();
+      if (!name) return;
+      const names = state.settings.unitNames = state.settings.unitNames || [];
+      if (!names.some(x => x.toLowerCase() === name.toLowerCase())) {
+        names.push(name);
+        save('settings', state.settings).catch(() => {});
+      }
+    });
+    input.addEventListener('blur', scheduleHide);
+    input.addEventListener('keydown', e => {
+      if (e.key === 'Escape') close();
+      else if (e.key === 'ArrowDown') { e.preventDefault(); open(); }
+      else if (e.key === 'Enter') { e.preventDefault(); close(); }
+    });
+    menu.addEventListener('pointerenter', () => clearTimeout(hideTimer));
+    menu.addEventListener('pointerleave', scheduleHide);
+    return wrap;
+  }
+  function syncScannerRow(it) {
+    const p = prodForRow(it);
+    scannerPk(it);
+    if (!it.packMode) it.packMode = it.pk.uMid && +it.pk.nSmall > 1 ? 'packet' : (+it.pk.nMid > 1 ? 'strip' : 'piece');
+    if (p) {
+      if (it.unitIdx == null) it.unitIdx = 0;
+      it.unitIdx = scannerUnitIdxOf(it, p);
+      if (!it.saleTouched) it.saleBase = +p.salePriceBase > 0 ? +p.salePriceBase : scannerSuggestedSale(it);
+    } else {
+      it.unitIdx = 0;
+      if (!it.saleTouched) it.saleBase = scannerSuggestedSale(it);
+    }
+    it.saleBase = Math.max(0, +it.saleBase || 0);
+    it.salePct = scannerPct(scannerCostBase(it, p), it.saleBase);
+    it.pk.sale = it.saleBase;
+    return p;
+  }
+  function setScannerPackMode(it, mode) {
+    const pk = scannerPk(it);
+    if (mode === 'packet') {
+      pk.uBig = 'كرتون'; pk.nMid = pkInt(pk.nMid) > 1 ? pkInt(pk.nMid) : 10;
+      pk.uMid = 'باكيت'; pk.nSmall = pkInt(pk.nSmall) > 1 ? pkInt(pk.nSmall) : 10; pk.uSmall = 'شريط';
+    } else if (mode === 'strip') {
+      pk.uBig = 'باكيت'; pk.nMid = pkInt(pk.nMid) > 1 ? pkInt(pk.nMid) : 10;
+      pk.uMid = ''; pk.nSmall = ''; pk.uSmall = 'شريط';
+    } else {
+      pk.uBig = ''; pk.nMid = ''; pk.uMid = ''; pk.nSmall = ''; pk.uSmall = 'قطعة';
+    }
+    it.packMode = mode;
+    if (!it.saleTouched) it.saleBase = scannerSuggestedSale(it);
+    it.salePct = scannerPct(scannerCostBase(it, prodForRow(it)), it.saleBase);
+    pk.sale = it.saleBase;
   }
   async function createProduct(it) {
     const price = +it.price || 0;
@@ -563,23 +851,27 @@ Output must start with { and end with } and nothing else.`;
     /* ★ سعر الفاتورة للوحدة الكبرى دائماً، والبيع للوحدة الصغرى: بقسمة التعبئة يُبنى الصنف مكتملاً من الماسح */
     const units = pkUnits(it.pk) || [{ name: 'قطعة', perNext: 1 }];
     const bf = baseF(units);
-    const salePk = pkInt(it.pk && it.pk.sale);
+    const sale = Math.max(0, +it.saleBase || 0);
+    const barcodes = scannerBarcodeList(it);
+    const badBarcode = barcodes.find(code => scannerBarcodeConflict(it, code));
+    if (badBarcode) throw new Error(`الباركود «${badBarcode}» مستخدم لصنف آخر`);
     const p = {
       id: uid(),
       brandName: [brand, dose, form].filter(Boolean).join(' '),
       scientificName: String(it.sci || '').trim(),
-      barcodes: [genBarcode()],
+      barcodes: barcodes.length ? barcodes : [await genBarcode()],
       form: form || 'Tab', dose, expiry: normExpiry(it.expiry), featured: false,
       company, country: '',
       units,
       purchasePriceTop: price,
-      salePriceBase: salePk > 0 ? salePk : (price ? Math.round(price / bf * (1 + profit / 100)) : 0),
+      salePriceBase: sale > 0 ? sale : (price ? Math.round(price / bf * (1 + profit / 100)) : 0),
       stockBase: 0, createdAt: Date.now(), fromScanner: true,
       stockLog: [],
     };
     await rememberCompany(p.company);
     await save('products', p);
     it.productId = p.id;
+    it.forceNew = false;
     return p;
   }
 
@@ -596,25 +888,30 @@ Output must start with { and end with } and nothing else.`;
   };
   const PROV_LAB = { gemini: 'Gemini', xai: 'Grok', groq: 'Groq', openai: 'ChatGPT', mistral: 'Pixtral', openrouter: 'OpenRouter', anthropic: 'Claude', deepseek: 'DeepSeek', perplexity: 'Perplexity' };
   /* من يقرأ الصور فعلاً عند كل مزوّد — الفلترة على أسماء نماذج مفتاحك الحقيقي */
+  const GEM_IMG = n => /^gemini-/i.test(n) && !/(embedding|tts|transcribe|audio|speech|native-audio|live|robotics|computer|aqa|image|imagen|gemma|veo|lyria|learnlm|custom|tuned)/i.test(n);
+  const LEGACY_GEM = /^gemini-2\.(?:0|5)(?:-|$)/i;
+  const selectableGemini = names => {
+    const img = (names || []).filter(GEM_IMG);
+    const current = img.filter(n => !LEGACY_GEM.test(n));
+    return current.length ? current : img;
+  };
   const VIMG = {
-    gemini: n => /^gemini-/.test(n) && !/(embedding|tts|live|robotics|computer|aqa|image|gemma)/.test(n),
-    xai: n => /^grok-/.test(n) && !/(imagine|video|audio)/.test(n),
+    gemini: GEM_IMG,
+    xai: n => /^grok-/i.test(n) && !/(imagine|video|audio)/i.test(n),
     groq: n => /vision|llama-4-scout|-vl-|pixtral|qwen.*vl/i.test(n),
     openai: n => /gpt-4o|gpt-4\.1|gpt-4\.5|vision/i.test(n),
     mistral: n => /pixtral|vision/i.test(n),
-    openrouter: n => /gemini|claude|gpt-4o|gpt-4\.1|gpt-5|pixtral|vision|-vl-|llama-4|grok/i.test(n),
+    openrouter: n => !/(embedding|tts|transcribe|audio|speech|image|gemma|veo|lyria)/i.test(n) && /gemini|claude|gpt-4o|gpt-4\.1|gpt-5|pixtral|vision|-vl-|llama-4|grok/i.test(n),
   };
   let oaiCache = Object.create(null);
-  const GEM_IMG = n => /^gemini-/.test(n) && !/(embedding|tts|live|robotics|computer|aqa|image|gemma)/.test(n);
-  const GROK_IMG = n => /^grok-/.test(n) && !/(imagine|video|audio)/.test(n);
-  const PREFERRED = ['gemini-2.5-pro', 'gemini-2.5-flash', 'gemini-flash-latest', 'gemini-2.0-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash-lite', 'gemini-flash-lite-latest'];
-  const FALLBACK  = ['gemini-2.5-flash', 'gemini-flash-latest', 'gemini-2.5-flash-lite'];
+  const GROK_IMG = n => /^grok-/i.test(n) && !/(imagine|video|audio)/i.test(n);
+  const FALLBACK = ['gemini-flash-lite-latest', 'gemini-flash-latest'];
+  const modelSpeed = n => /flash-lite|flash.*lite/i.test(n) ? 0 : /flash/i.test(n) ? 1 : /pro/i.test(n) ? 3 : 2;
+  const modelVersion = n => +((/^gemini-(\d+(?:\.\d+)?)/i.exec(n) || [])[1] || 0);
+  const visionRank = (a, b) => modelSpeed(a) - modelSpeed(b) || modelVersion(b) - modelVersion(a) || a.localeCompare(b);
   const GROK_PREF = ['grok-4-1-fast-reasoning', 'grok-4', 'grok-4-0709', 'grok-4-1-fast', 'grok-2-vision-1212', 'grok-2-vision-latest'];
-  /* ★ النماذج المعروضة للاختيار = المجانية أو مفتوحة الأوزان وحدها.
-     جمناي: عائلة flash تحت الخطة المجانية (بلا فاتورة)، والمدفوع المُغلق (pro/image/preview خاص) لا يُعرض.
-     الآخرون: أوزان مفتوحة تعمل بلا رصيد (Groq/Mistral) أو نسخ «:free» على OpenRouter.
-     مزوّد لا يملك خياراً مجانياً (Grok) تُعرض نماذج صورِه مع تنبيه صريح — فإسكات القارئ الثاني أسوأ من رصيدِه. */
-  const FREE_GEM = n => /^gemini-2\.[05]-(flash|flash-lite)(-|$)/.test(n) || /^gemini-(flash|flash-lite)-latest$/.test(n);
+  /* ★ وسم المجاني للمساعدة فقط؛ ترتيب القراءة نفسه يعتمد على السرعة والإصدار من القائمة الحية. */
+  const FREE_GEM = n => /^gemini-(?:\d+(?:\.\d+)?-)?flash(?:-lite)?(?:-|$)/i.test(n) || /^gemini-flash(?:-lite)?-latest$/i.test(n);
   const OPEN_CHAT = {
     groq: n => /llama-4-scout|gpt-oss|qwen[0-9.]*-vl|pixtral|-vl-/i.test(n),
     mistral: n => /pixtral-12b|pixtral-24|mistral-small|open/i.test(n),
@@ -676,6 +973,9 @@ Output must start with { and end with } and nothing else.`;
     return cfg;
   }
   async function saveCfg(patch) {
+    return ActionHistory.perform('حفظ إعدادات الماسح', null, () => saveCfgRaw(patch));
+  }
+  async function saveCfgRaw(patch) {
     await loadCfg();
     const p = patch || {};
     /* مفتاح Grok جديد أو مزوّد ثانٍ جديد أو نموذج ثانٍ جديد = فرصة جديدة: يُلغى كتم القارئ الثاني فوراً */
@@ -684,11 +984,241 @@ Output must start with { and end with } and nothing else.`;
     try { await DB.put('meta', Object.assign({ id: 'scanCfg' }, cfg)); } catch (_) {}
     return cfg;
   }
+  const ALIAS_ID = 'scanAliases', ALIAS_SCHEMA = 2;
+  let aliases = [], aliasLocalLoad = null, aliasCloudLoad = null, aliasCloudDone = false, aliasChain = Promise.resolve();
+  const aliasTask = fn => {
+    const run = aliasChain.then(fn, fn);
+    aliasChain = run.catch(() => {});
+    return run;
+  };
+  const aliasDoseText = txt => doseList(txt).map(d =>
+    MASS[d.u] ? 'mg:' + Math.round(massOf(d) / MASS.mg * 1000) / 1000 : d.u + ':' + d.v
+  ).sort().join('+');
+  const aliasItemDose = it => aliasDoseText([String(it.name || ''), lineDose(it)].join(' '));
+  const aliasPhraseKey = phrase => (brandCore(phrase) || norm(phrase) || '').slice(0, 180);
+  const aliasKey = (phrase, dose = '') => {
+    const key = aliasPhraseKey(phrase);
+    return key ? key + '|' + String(dose || '').slice(0, 160) : '';
+  };
+  function aliasPhrases(it) {
+    const out = [], seen = new Set();
+    const add = value => {
+      const phrase = medicineName(value, it && it.company);
+      const key = aliasPhraseKey(phrase);
+      if (phrase && key && !seen.has(key) && !isCompanyOnly(phrase, it && it.company)) { seen.add(key); out.push(phrase); }
+    };
+    add(it && it.name);
+    add(it && it.audit && it.audit.recoveredName);
+    Object.values((it && it.src) || {}).forEach(x => { add(x && x.name); add(x && x.read); });
+    add(it && it.read);
+    return out;
+  }
+  const cleanAlias = e => {
+    if (!e || typeof e !== 'object' || +e.schema !== ALIAS_SCHEMA || !e.key || (!e.productId && !e.deletedAt) || String(e.key).length > 500) return null;
+    const text = (v, max) => String(v == null ? '' : v).slice(0, max);
+    const out = {
+      schema: ALIAS_SCHEMA, key: String(e.key), phraseKey: text(e.phraseKey, 180), phrase: text(e.phrase, 180),
+      dose: text(e.dose, 160), productDose: text(e.productDose, 160), form: text(e.form, 80), sci: text(e.sci, 160),
+      company: text(e.company, 160), productId: text(e.productId, 200),
+      productForm: text(e.productForm, 80), productCompany: text(e.productCompany, 160), productSci: text(e.productSci, 160),
+      supplier: text(e.supplier, 160), origin: e.origin === 'import' ? 'import' : 'manual',
+      evidence: text(e.evidence, 2400),
+      updatedAt: Math.max(0, +e.updatedAt || 0), uses: Math.max(0, Math.floor(+e.uses || 0)),
+    };
+    if (+e.deletedAt > 0) out.deletedAt = +e.deletedAt;
+    return out;
+  };
+  const aliasTextCmp = (a, b) => a < b ? -1 : a > b ? 1 : 0;
+  const aliasNewer = (a, b) => {
+    const at = +a.updatedAt || 0, bt = +b.updatedAt || 0;
+    if (at !== bt) return at > bt;
+    const au = Math.floor(+a.uses || 0), bu = Math.floor(+b.uses || 0);
+    if (au !== bu) return au > bu;
+    const af = [a.productId, a.phraseKey, a.dose, a.productDose, a.form, a.sci, a.company, a.productForm, a.productCompany, a.productSci, a.supplier, a.origin, a.phrase, a.deletedAt || 0].map(v => String(v || ''));
+    const bf = [b.productId, b.phraseKey, b.dose, b.productDose, b.form, b.sci, b.company, b.productForm, b.productCompany, b.productSci, b.supplier, b.origin, b.phrase, b.deletedAt || 0].map(v => String(v || ''));
+    for (let i = 0; i < af.length; i++) if (af[i] !== bf[i]) return af[i] > bf[i];
+    return false;
+  };
+  const aliasSort = (a, b) => aliasNewer(b, a) ? 1 : aliasNewer(a, b) ? -1 : aliasTextCmp(a.key, b.key);
+  async function ensureAliasesLoaded() {
+    if (!aliasLocalLoad) aliasLocalLoad = (async () => {
+      try {
+        const rec = await DB.get('meta', ALIAS_ID);
+        if (rec && Array.isArray(rec.entries)) aliases = rec.entries.map(cleanAlias).filter(Boolean).sort(aliasSort).slice(0, 2000);
+        if (rec && rec.v !== ALIAS_SCHEMA) {
+          try { await ActionHistory.silent(() => DB.put('meta', { id: ALIAS_ID, v: ALIAS_SCHEMA, entries: aliases })); } catch (_) {}
+        }
+      } catch (_) { aliasLocalLoad = null; }
+      return aliases;
+    })();
+    return aliasLocalLoad;
+  }
+  async function applyRemoteAliases(incoming) {
+    const remoteByKey = new Map();
+    (Array.isArray(incoming) ? incoming : []).forEach(raw => {
+      const e = cleanAlias(raw);
+      if (!e) return;
+      const old = remoteByKey.get(e.key);
+      if (!old || aliasNewer(e, old)) remoteByKey.set(e.key, e);
+    });
+    const before = aliases;
+    const byKey = new Map(before.map(e => [e.key, e]));
+    let changed = false;
+    remoteByKey.forEach((e, key) => {
+      const old = byKey.get(key);
+      if (!old || aliasNewer(e, old)) { byKey.set(key, e); changed = true; }
+    });
+    aliases = [...byKey.values()].sort(aliasSort).slice(0, 2000);
+    if (changed) {
+      try { await ActionHistory.silent(() => DB.put('meta', { id: ALIAS_ID, v: ALIAS_SCHEMA, entries: aliases })); }
+      catch (_) { aliases = before; return { changed: false, repair: [], saved: false }; }
+    }
+    const repair = aliases.filter(e => {
+      const remote = remoteByKey.get(e.key);
+      return !remote || aliasNewer(e, remote);
+    });
+    return { changed, repair, saved: true };
+  }
+  async function queueAliasRepairs(repair) {
+    if (typeof Sync === 'undefined' || !Sync || typeof Sync.pushScanAlias !== 'function') return false;
+    const queued = await Promise.all(repair.map(e => Sync.pushScanAlias(e)));
+    return queued.every(Boolean);
+  }
+  async function mergeAliases(incoming) {
+    if (!Array.isArray(incoming)) return false;
+    await ensureAliasesLoaded();
+    const result = await aliasTask(() => applyRemoteAliases(incoming));
+    if (result.saved && result.repair.length) {
+      if (await queueAliasRepairs(result.repair)) aliasCloudDone = true;
+    } else if (result.saved) aliasCloudDone = true;
+    return result.changed;
+  }
+  async function loadAliases() {
+    await ensureAliasesLoaded();
+    if (aliasCloudDone) return aliases;
+    if (aliasCloudLoad) return aliasCloudLoad;
+    aliasCloudLoad = (async () => {
+      if (typeof Sync !== 'undefined' && Sync && typeof Sync.fetchScanAliases === 'function') {
+        try {
+          const remote = await Sync.fetchScanAliases();
+          if (Array.isArray(remote)) {
+            const result = await aliasTask(() => applyRemoteAliases(remote));
+            if (result.saved && (!result.repair.length || await queueAliasRepairs(result.repair))) aliasCloudDone = true;
+          }
+        } catch (_) {}
+      }
+      return aliases;
+    })().finally(() => { aliasCloudLoad = null; });
+    return aliasCloudLoad;
+  }
+  function productFormOf(p) {
+    return formKey(p && p.form) || [...formSet(String(p && p.brandName || ''))][0] || '';
+  }
+  function companySame(a, b) {
+    const x = norm(a), y = norm(b);
+    if (!x || !y) return true;
+    const lx = latinOf(a), ly = latinOf(b);
+    return x === y || x.includes(y) || y.includes(x) || !!(lx && ly && (lx === ly || lx.includes(ly) || ly.includes(lx)));
+  }
+  function sciSame(a, b) {
+    const x = norm(a), y = norm(b);
+    if (!x || !y) return true;
+    if (x === y || x.includes(y) || y.includes(x)) return true;
+    const xs = new Set(x.split(' ').filter(w => w.length >= 4)), ys = new Set(y.split(' ').filter(w => w.length >= 4));
+    return [...xs].some(w => ys.has(w));
+  }
+  function aliasCompatible(it, e, p) {
+    if (!p || p.deleted || isCompanyOnly(e.phrase, e.company)) return false;
+    if (e.supplier && it.supplier && norm(e.supplier) !== norm(it.supplier)) return false;
+    if (e.productDose && aliasDoseText([String(p.dose || ''), String(p.brandName || '')].join(' ')) !== e.productDose) return false;
+    if (e.productForm && productFormOf(p) && e.productForm !== productFormOf(p)) return false;
+    if (e.productCompany && norm(p.company) && !companySame(e.productCompany, p.company)) return false;
+    if (e.productSci && norm(p.scientificName) && !sciSame(e.productSci, p.scientificName)) return false;
+    if (e.origin === 'manual') {
+      if (it.form && formKey(it.form) !== (e.form || e.productForm)) return false;
+      if (it.company && !companySame(it.company, e.company || e.productCompany)) return false;
+      if (it.sci && !sciSame(it.sci, e.sci || e.productSci)) return false;
+      const got = aliasItemDose(it), want = e.dose || aliasDoseText([String(p.dose || ''), String(p.brandName || '')].join(' '));
+      if (got && want && got !== want) return false;
+      return true;
+    }
+    if (it.form && e.productForm && formKey(it.form) !== e.productForm) return false;
+    if (it.company && e.productCompany && !companySame(it.company, p.company)) return false;
+    if (it.sci && e.productSci && !sciSame(it.sci, p.scientificName)) return false;
+    const got = doseList([String(it.name || ''), lineDose(it)].join(' '));
+    const want = doseList([String(p.dose || ''), String(p.brandName || '')].join(' '));
+    if (got.length && want.length && !sameDose(got, want)) return false;
+    return true;
+  }
+  async function rememberAlias(it, p, origin = 'manual', wrap = true) {
+    const run = async () => {
+      const entries = await rememberAliasRaw(it, p, origin);
+      if (entries && typeof Sync !== 'undefined' && Sync && typeof Sync.pushScanAlias === 'function') {
+        await Promise.all(entries.map(e => Sync.pushScanAlias(e)));
+      }
+      return entries;
+    };
+    const learned = wrap ? await ActionHistory.perform('تعليم الماسح من اختيار مادة', null, run) : await run();
+    return !!learned;
+  }
+  async function rememberAliasRaw(it, p, origin = 'manual') {
+    if (!it || !p) return false;
+    await ensureAliasesLoaded();
+    return aliasTask(async () => {
+      const before = aliases.map(e => ({ ...e }));
+      const dose = aliasItemDose(it), productDose = aliasDoseText([String(p.dose || ''), String(p.brandName || '')].join(' '));
+      const learned = [];
+      aliasPhrases(it).forEach(phrase => {
+        const key = aliasKey(phrase, dose);
+        if (!key) return;
+        const i = aliases.findIndex(e => e.key === key), old = i >= 0 ? aliases[i] : null;
+        if (old && old.origin === 'manual' && origin === 'import') { learned.push(old); return; }
+        const entry = {
+          schema: ALIAS_SCHEMA, key, phraseKey: aliasPhraseKey(phrase), phrase: phrase.slice(0, 180), dose, productDose,
+          form: formKey(it.form), sci: norm(it.sci), company: norm(it.company), productId: p.id,
+          productForm: productFormOf(p), productCompany: norm(p.company), productSci: norm(p.scientificName),
+          supplier: norm(it.supplier), origin: origin === 'import' ? 'import' : 'manual',
+          evidence: String(it.read || (it.audit && it.audit.evidence) || '').slice(0, 2400),
+          updatedAt: Date.now(),
+          uses: old && old.productId === p.id ? (+old.uses || 0) + 1 : 1,
+        };
+        if (i >= 0) aliases[i] = entry; else aliases.push(entry);
+        learned.push(entry);
+      });
+      if (!learned.length) return false;
+      aliases.sort(aliasSort);
+      if (aliases.length > 2000) aliases.length = 2000;
+      try { await DB.put('meta', { id: ALIAS_ID, v: ALIAS_SCHEMA, entries: aliases }); }
+      catch (_) { aliases = before; return false; }
+      return learned;
+    });
+  }
+  function learnedProduct(it) {
+    if (!aliases.length) return null;
+    const phraseKeys = new Set(aliasPhrases(it).map(aliasPhraseKey).filter(Boolean));
+    const pool = aliases.filter(e => !e.deletedAt && phraseKeys.has(e.phraseKey));
+    if (!pool.length) return null;
+    const dose = aliasItemDose(it), exact = pool.filter(e => e.dose === dose);
+    let candidates = (exact.length ? exact : pool).filter(e => aliasCompatible(it, e, findProd(e.productId)));
+    if (!candidates.length && exact.length) candidates = pool.filter(e => aliasCompatible(it, e, findProd(e.productId)));
+    const manual = candidates.filter(e => e.origin === 'manual');
+    if (manual.length) candidates = manual;
+    const ids = [...new Set(candidates.map(e => e.productId))];
+    if (ids.length !== 1) return null;
+    const e = candidates.find(row => row.productId === ids[0]);
+    return { p: findProd(ids[0]), e };
+  }
+
   async function fetchT(url, init, ms) {
     const ctl = new AbortController();
     const to = setTimeout(() => ctl.abort(), ms || 20000);
-    try { return await fetch(url, Object.assign({}, init, { signal: ctl.signal })); }
-    finally { clearTimeout(to); }
+    try {
+      const res = await fetch(url, Object.assign({}, init, { signal: ctl.signal }));
+      const text = await res.text();
+      let data = null;
+      try { data = JSON.parse(text); } catch (_) {}
+      return { ok: res.ok, status: res.status, data, text };
+    } finally { clearTimeout(to); }
   }
 
   /* ★ كل مفتاح وقائمته: تُحفظ النتيجة كما هي (ولو فارغة) خمس عشرة دقيقة، ويحفظ الفشل دقيقتين —
@@ -701,7 +1231,7 @@ Output must start with { and end with } and nothing else.`;
     return listOnce(ck, async () => {
       const r = await fetchT(`${GB}/models?pageSize=200&key=${encodeURIComponent(k)}`, {}, 12000);
       if (!r.ok) return null;
-      const d = await r.json();
+      const d = r.data;
       return (d.models || [])
         .filter(m => (m.supportedGenerationMethods || []).includes('generateContent'))
         .map(m => String(m.name || '').replace(/^models\//, ''));
@@ -716,7 +1246,7 @@ Output must start with { and end with } and nothing else.`;
     return listOnce(ck, async () => {
       const r = await fetchT(`${XB}/models`, { headers: { Authorization: 'Bearer ' + k } }, 12000);
       if (!r.ok) return null;
-      const d = await r.json();
+      const d = r.data;
       return ((d && (d.data || d.models)) || []).map(m => String(m.id || m.name || '')).filter(GROK_IMG);
     });
   }
@@ -730,7 +1260,7 @@ Output must start with { and end with } and nothing else.`;
     try {
       const r = await fetchT(base + '/models', { headers: { Authorization: 'Bearer ' + k } }, 12000);
       if (!r.ok) { oaiCache[ck] = { list: null, ts: Date.now() }; return null; }
-      const d = await r.json();
+      const d = r.data;
       const ok = VIMG[pid] || (() => true);
       const names = ((d && (d.data || d.models)) || []).map(m => String((m && (m.id || m.name)) || '')).filter(n => n && ok(n));
       oaiCache[ck] = { list: names.length ? names : null, ts: Date.now() };
@@ -741,9 +1271,7 @@ Output must start with { and end with } and nothing else.`;
   async function geminiChoices(apiKey) {
     const avail = await listModels(apiKey);
     if (!avail || !avail.length) return FALLBACK.slice();
-    const img = avail.filter(GEM_IMG);
-    const pref = PREFERRED.filter(n => img.includes(n));
-    return [...pref, ...img.filter(n => !pref.includes(n)).sort()];
+    return selectableGemini(avail).sort(visionRank);
   }
   async function grokChoices(apiKey) {
     const avail = await listGrokModels(apiKey);
@@ -752,45 +1280,47 @@ Output must start with { and end with } and nothing else.`;
     return [...pref, ...avail.filter(n => !pref.includes(n)).sort()];
   }
   function orderModels(avail) {
-    const pool = (avail || []).filter(GEM_IMG);
-    if (!pool.length) return FALLBACK;
-    const pref = PREFERRED.filter(n => pool.includes(n));
-    const rest = pool.filter(n => /(flash|pro)/.test(n) && !/(preview|exp|thinking|robotics|computer|embedding|learnlm)/.test(n) && !pref.includes(n)).sort().reverse();
-    const out = [...pref, ...rest].slice(0, 6);
-    return out.length ? out : FALLBACK;
+    const pool = selectableGemini(avail).sort(visionRank);
+    return pool.length ? pool.slice(0, 6) : FALLBACK.slice();
   }
   const textOf = d => {
     const c0 = d && d.candidates && d.candidates[0];
     return ((c0 && c0.content && c0.content.parts) || []).map(p => p.text || '').join('');
   };
 
-  /* القراءة: الدليل يُسجَّل على المفتاح ونموذجِه معاً، والمهلة الأولى كافية لتنهي القراءة فعلاً */
+  /* القراءة: الدليل يُسجَّل على المفتاح ونموذجِه معاً، والمهلة تترك فرصة حقيقية للنموذج التالي */
   const DEAD_MS = 10800000;   /* 404: هذا النموذج ليس تحت هذا المفتاح — يُترك ثلاث ساعات */
-  const SLOW_MS = 300000;     /* بطيء أو 503 أو ردّ فارغ: خمس دقائق ثم يعود من تلقاء نفسه */
+  const SLOW_MS = 300000;     /* بطيء أو 503 أو ردّ فارغ أو تعارض صور: خمس دقائق ثم يعود من تلقاء نفسه */
   const deadMap = Object.create(null), slowMap = Object.create(null);
   const pairOf = (ent, m) => String((ent && ent.id) || 'anon') + '|' + String(m || '');
   const gateOf = (tbl, ent, m) => { const t = +tbl[pairOf(ent, m)] || 0; return t > Date.now() ? t : 0; };
   const gateOn = (tbl, ent, m, ms) => { tbl[pairOf(ent, m)] = Date.now() + ms; };
   const gateLeft = t => Math.max(1, Math.round(((+t || 0) - Date.now()) / 60000));
   const heavyModel = m => /pro|deepseek|reasoner|o1|o3|thinking|grok-4/.test(String(m || ''));
-  /* ★ ميزانية صريحة: الأول يأخذ نصيبه كاملاً لينهي القراءة — كانت 26 ثانية على flash مهما بقي من الوقت،
-     وفاتورة طويلة تحتاج أكثر، فيظهر الفشل ثم تنجح محاولة تالية صادفت نموذجاً أخف أو نصاً أقصر */
+  /* ★ سقف 45 ثانية للنموذج السريع: لا يستحوذ واحدٌ منها على المهلة كلها ويترك البقية حبراً على ورق */
   function modelMs(m, left, rank) {
     const l = Math.max(6000, +left || 60000);
-    const cap = heavyModel(m) ? 75000 : 45000;
-    if (l < 20000) return Math.round(l);
-    if (!(+rank > 0)) return Math.round(Math.min(cap, l - 8000));
-    return Math.round(Math.max(12000, Math.min(cap, (l - 8000) / (rank + 2))));
+    const reserve = Math.min(10000, Math.max(4000, l * 0.1));
+    const cap = heavyModel(m) ? 60000 : 45000;
+    if (l <= reserve + 8000) return Math.max(6000, Math.round(l - reserve));
+    if (!(+rank > 0)) return Math.round(Math.min(cap, Math.max(15000, l - reserve)));
+    return Math.round(Math.min(cap, Math.max(12000, (l - reserve) / (rank + 1)), Math.max(6000, l - reserve)));
   }
-  /* ★ المرشّحون بترتيب ثابت: المختار أولاً ثم بقية القائمة كما هي، والمحظور بالدليل في آخر الطابور
+  /* ★ المختار يُقدَّم فقط إن كان موجوداً في القائمة الحية؛ المحظور بالدليل في آخر الطابور
      ولا يُحذف أبداً — قد يكون كل ما عند المفتاح محظوراً مؤقتاً، فيُجرَّب ولا يُغلق الماسح */
   function candidates(pool, want, ent) {
     const all = (pool || []).slice();
     const w = String(want || '').trim();
-    if (w) { const i = all.indexOf(w); if (i > 0) { all.splice(i, 1); all.unshift(w); } else if (i < 0) all.unshift(w); }
+    if (w && all.includes(w)) { const i = all.indexOf(w); if (i > 0) { all.splice(i, 1); all.unshift(w); } }
     const live = all.filter(n => !gateOf(deadMap, ent, n) && !gateOf(slowMap, ent, n));
     return live.length ? live : all;
   }
+  function resetTemporary() {
+    Object.keys(slowMap).forEach(k => { delete slowMap[k]; });
+    Object.keys(listCache).forEach(k => { delete listCache[k]; });
+    oaiCache = Object.create(null);
+  }
+  const gateInfo = (ent, model) => ({ dead: gateOf(deadMap, ent, model), slow: gateOf(slowMap, ent, model) });
   /* الاسم القديم الباقي للتدقيق: كل مفاتيح القارئ الثاني مكتمومة الآن، لا مزوّد Grok وحده */
   const grokDead = () => mutedNotes().length > 0;
   async function httpVision(url, init, model, signal, ms) {
@@ -826,20 +1356,39 @@ Output must start with { and end with } and nothing else.`;
          الموت الحقيقي هو 401 أو نص صريح داخل 400، وسوم الإعدام يبقى لهما وحدهما */
       er.badKey = !er.noCredits && !er.noModel && (res.status === 401 || (res.status === 400 && /(api ?key|invalid key|unauthor|revoked|leaked)/.test(low)));
       er.noVision = res.status === 400 && /(image|vision|multimodal|content type|does not support|unsupported)/.test(low);
-      er.retryable = [402, 403, 429, 500, 502, 503, 504].includes(res.status);
+      er.status = res.status;
+      er.configRejected = res.status === 400 && /(generationconfig|thinkingconfig|thinkinglevel|thinkingbudget|mediaresolution|maxoutputtokens|candidatecount|responsemimetype|unknown name)/.test(low);
+      er.overloaded = [500, 502, 503, 504, 529].includes(res.status);
+      er.retryable = er.overloaded || [402, 403, 429].includes(res.status);
       throw er;
     }
     return data;
   }
-  async function geminiRead(base64, mime, apiKey, model, prompt, signal, ms) {
+  async function geminiRead(base64, mime, apiKey, model, prompt, signal, ms, extra) {
     const gen = { temperature: 0, maxOutputTokens: 16384, candidateCount: 1, responseMimeType: 'application/json' };
-    if (/flash/.test(model)) gen.thinkingConfig = { thinkingBudget: 0 };   /* بلا «تفكير» — أسرع بمراتب وأقل توكنزاً */
-    else if (/gemini-2\.5-pro/.test(model)) gen.thinkingConfig = { thinkingBudget: 512 };
-    const data = await httpVision(`${GB}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`, {
+    if (/^gemini-(?:3|4)/i.test(model)) {
+      const minimal = /flash-lite|^gemini-3-flash(?:-|$)|^gemini-3\.6-flash(?:-|$)/i.test(model);
+      gen.thinkingConfig = { thinkingLevel: minimal ? 'MINIMAL' : 'LOW' };
+      gen.mediaResolution = 'MEDIA_RESOLUTION_MEDIUM';
+    } else if (/^gemini-2\.5-(?:flash|flash-lite)(?:-|$)/.test(model)) gen.thinkingConfig = { thinkingBudget: 0 };
+    else if (/^gemini-2\.5-pro(?:-|$)/.test(model)) gen.thinkingConfig = { thinkingBudget: 512 };
+    const pages = [{ base64, mime }].concat(Array.isArray(extra) ? extra : []);
+    const parts = [{ text: prompt }];
+    pages.forEach((p, i) => {
+      if (i) parts.push({ text: `Invoice page ${i + 1}` });
+      parts.push({ inlineData: { mimeType: p.mime || 'image/jpeg', data: p.base64 } });
+    });
+    const send = config => httpVision(`${GB}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: prompt }, { inlineData: { mimeType: mime, data: base64 } }] }], generationConfig: gen }),
+      body: JSON.stringify({ contents: [{ role: 'user', parts }], ...(config ? { generationConfig: config } : {}) }),
     }, model, signal, ms);
+    let data;
+    try { data = await send(gen); }
+    catch (e) {
+      if (!e || !e.configRejected) throw e;
+      data = await send(null);
+    }
     const text = textOf(data);
     if (!text.trim()) {
       const why = (data.promptFeedback && data.promptFeedback.blockReason) || (data.candidates && data.candidates[0] && data.candidates[0].finishReason) || 'ردّ فارغ';
@@ -847,14 +1396,17 @@ Output must start with { and end with } and nothing else.`;
     }
     return text;
   }
-  async function chatRead(pid, dataUrl, apiKey, model, prompt, signal, ms) {
+  async function chatRead(pid, dataUrl, apiKey, model, prompt, signal, ms, extra) {
     const hdr = { 'Content-Type': 'application/json', Authorization: 'Bearer ' + apiKey };
     if (pid === 'openrouter') { hdr['HTTP-Referer'] = 'https://localhost'; hdr['X-Title'] = 'DarbAlShifa POS'; }
+    const images = [dataUrl].concat((Array.isArray(extra) ? extra : []).map(p => p.dataUrl).filter(Boolean));
+    const content = [{ type: 'text', text: prompt }].concat(images.map((url, i) =>
+      ({ type: 'text', text: `Invoice page ${i + 1}` }, { type: 'image_url', image_url: { url } })));
     const data = await httpVision(OAI[pid] + '/chat/completions', {
       method: 'POST',
       headers: hdr,
       body: JSON.stringify({ model, temperature: 0, max_tokens: 16000,
-        messages: [{ role: 'user', content: [{ type: 'text', text: prompt }, { type: 'image_url', image_url: { url: dataUrl } }] }] }),
+        messages: [{ role: 'user', content }] }),
     }, model, signal, ms);
     const c = (data.choices || [])[0];
     const cc = c && c.message && c.message.content;
@@ -869,33 +1421,51 @@ Output must start with { and end with } and nothing else.`;
     const push = n => { const s = String(n || ''); if (s && GEM_IMG(s.toLowerCase()) && !out.includes(s)) out.push(s); };
     try { (await geminiChoices(ent ? ent.key : '')).forEach(push); } catch (_) {}
     if (!out.length) FALLBACK.forEach(push);
-    /* ★ المجاني أولاً: لا يُستهلك رصيد المدفوع ما دام تحت المفتاح ما يعمل بالخطة المجانية */
-    out.sort((a, b) => (isFreeModel('gemini', b) ? 1 : 0) - (isFreeModel('gemini', a) ? 1 : 0));
-    return candidates(out, String(cfg.geminiModel || '').trim(), ent).slice(0, 5);
+    out.sort(visionRank);
+    const want = String(cfg.geminiModel || '').trim();
+    const staleLegacy = /^gemini-2\./i.test(want) && out.some(n => /^gemini-(?:3|4)\./i.test(n));
+    const chosen = out.includes(want) && !staleLegacy ? want : '';
+    return candidates(out, chosen, ent).filter(GEM_IMG).slice(0, 8);
   }
   /* ★ المتعثّر يسقط فوراً إلى التالي، والدليل يبقى على هذا المفتاح وحده فلا يُعاقب بقية المفاتيح */
-  async function geminiAttempt(base64, mime, apiKey, prompt, signal, budgetMs, ent) {
-    const models = await gemModels(ent);
+  async function geminiAttempt(base64, mime, apiKey, prompt, signal, budgetMs, ent, extra) {
+    const primary = await gemModels(ent);
+    const pool = [];
+    primary.concat(FALLBACK).forEach(n => { if (n && GEM_IMG(n) && !pool.includes(n)) pool.push(n); });
+    const models = candidates(pool, '', ent).slice(0, 9);
     const t0 = Date.now();
     const left = () => (+budgetMs || 90000) - (Date.now() - t0);
     const errors = [], notes = [];
     for (let mi = 0; mi < models.length; mi++) {
       const model = models[mi];
       if (left() < 9000) { errors.push('اقتربت المهلة الكلية'); break; }
+      let text;
       try {
-        const text = await geminiRead(base64, mime, apiKey, model, prompt, signal, modelMs(model, left(), mi));
-        /* ★ شفاء ذاتي: مفتاحٌ قرأ فعلاً يُمسح عنه وسم «مرفوض» ومنه وسم الاستهلاك — لا يحتاج المستخدم
-           أن يُطفّئ مفاتيحه ويُعيد تشغيلها ليشتغل الماسح */
-        if (ent && ent.bad && typeof AIHub !== 'undefined' && AIHub.resetState) { try { AIHub.resetState(ent.id); } catch (_) {} }
-        return text;
+        text = await geminiRead(base64, mime, apiKey, model, prompt, signal, modelMs(model, left(), mi), extra);
       } catch (e) {
         if (e && e.cancelled) throw e;
+        if (e && e.overloaded && left() > 22000) {
+          notes.push(`${model}: ضغط مؤقت — إعادة واحدة`);
+          await sleep(900);
+          try { text = await geminiRead(base64, mime, apiKey, model, prompt, signal, modelMs(model, left(), mi), extra); }
+          catch (retryErr) { e = retryErr; }
+          if (e && e.cancelled) throw e;
+        }
+        if (text !== undefined) {
+          if (ent && ent.bad && typeof AIHub !== 'undefined' && AIHub.resetState) { try { AIHub.resetState(ent.id); } catch (_) {} }
+          return text;
+        }
         if (e && e.badKey) { const bk = new Error('مفتاح ' + ((ent && ent.label) || 'Gemini') + ' مرفوض — ' + e.message); bk.keyBad = true; throw bk; }
         errors.push((e && e.message) || String(e));
         if (e && e.noModel) { gateOn(deadMap, ent, model, DEAD_MS); notes.push(`${model}: ليس تحت مفتاحك — يُترك ${gateLeft(gateOf(deadMap, ent, model))} دقيقة`); }
-        else if (e && e.noVision) notes.push(`${model}: لا يقرأ الصور`);
+        else if (e && e.noVision) { gateOn(slowMap, ent, model, SLOW_MS); notes.push(`${model}: تعارض مؤقت في قراءة الصور — يُترك ${gateLeft(gateOf(slowMap, ent, model))} دقائق`); }
         else if (e && (e.slow || e.retryable)) { gateOn(slowMap, ent, model, SLOW_MS); notes.push(`${model}: بطيء هذه المرة — يُترك ${gateLeft(gateOf(slowMap, ent, model))} دقيقة`); }
+        continue;
       }
+      /* ★ شفاء ذاتي: مفتاحٌ قرأ فعلاً يُمسح عنه وسم «مرفوض» ومنه وسم الاستهلاك — لا يحتاج المستخدم
+         أن يُطفّئ مفاتيحه ويُعيد تشغيلها ليشتغل الماسح */
+      if (ent && ent.bad && typeof AIHub !== 'undefined' && AIHub.resetState) { try { AIHub.resetState(ent.id); } catch (_) {} }
+      return text;
     }
     const er = new Error(errors.length ? errors.join(' ║ ') : 'تعذّر الاتصال بخدمة Gemini');
     er.allFailed = true; er.notes = notes;
@@ -903,7 +1473,7 @@ Output must start with { and end with } and nothing else.`;
     throw er;
   }
   /* ★ القارئ الثاني عند مزوّد بعينه: نماذج الصور الحيّة تحت مفتاحه، والدليل على مفتاحه وحده */
-  async function otherAttempt(ent, pic, prompt, signal, budgetMs) {
+  async function otherAttempt(ent, pic, prompt, signal, budgetMs, extra) {
     let pool = (await chatModels(ent.provider, ent.key)) || [];
     /* المجاني/مفتوح الوزن أولاً: المدفوع المغلَق لا يتقدّم عليه ما دام موجوداً تحت نفس المفتاح */
     pool = pool.filter(n => isFreeModel(ent.provider, n)).concat(pool.filter(n => !isFreeModel(ent.provider, n)));
@@ -917,7 +1487,7 @@ Output must start with { and end with } and nothing else.`;
       const model = models[mi];
       if (left() < 9000) break;
       try {
-        const text = await chatRead(ent.provider, pic.dataUrl, ent.key, model, prompt, signal, modelMs(model, left(), mi));
+        const text = await chatRead(ent.provider, pic.dataUrl, ent.key, model, prompt, signal, modelMs(model, left(), mi), extra);
         if (ent.bad && typeof AIHub !== 'undefined' && AIHub.resetState) { try { AIHub.resetState(ent.id); } catch (_) {} }
         return text;
       } catch (e) {
@@ -936,8 +1506,7 @@ Output must start with { and end with } and nothing else.`;
   }
 
   /* ★ كل المفاتيح من مركز «مفاتيح الذكاء الاصطناعي» السحابي المشترك — الماسح لا يملك مفتاحاً خاصاً به.
-     قراءة المخزن المحلي مرة واحدة، والانتظار القصير لا يكون إلا حين لا يوجد مفتاح إطلاقاً */
-  let coldWaited = false;
+     المرآة المحلية فوراً، وحين لا يوجد مفتاح لهذا المزوّد ننتظر سحبة السحابة نفسها بدل مهلة ثانيتين عشوائية */
   async function entries(pid) {
     if (typeof AIHub === 'undefined' || !AIHub.keys) return [];
     try { await AIHub.load(); } catch (_) {}
@@ -947,11 +1516,13 @@ Output must start with { and end with } and nothing else.`;
       return out;
     };
     let ks = pick();
-    /* ★ الانتظار مرة واحدة في الجلسة ولا يكون إلا إن كان المركز خالياً أصلاً (أول تشغيل أو سحابة لم تصل بعد).
-       كان ينتظر كل مزوّد على حدة: خمسة مزوّدين بلا مفاتيح = عشر ثوانٍ تُحرق قبل أن تبدأ القراءة */
-    if (!ks.length && !coldWaited && !(typeof AIHub !== 'undefined' && AIHub.count && AIHub.count())) {
-      coldWaited = true;
-      for (let waited = 0; !ks.length && waited < 2000; waited += 400) { await sleep(400); ks = pick(); }
+    if (!ks.length && typeof AIHub.arm === 'function') {
+      try {
+        const armed = AIHub.arm();
+        if (pid === 'gemini') await armed;
+        else armed.catch(() => {});
+      } catch (_) {}
+      ks = pick();
     }
     /* مفتاح هذا الحاسوب القديم (محلي فقط، لا يُرفع للسحابة) يُستعمل احتياطاً بلا ظهور */
     if (!ks.length && pid === 'gemini') {
@@ -972,7 +1543,7 @@ Output must start with { and end with } and nothing else.`;
     return out.filter(k => !isMuted(k));
   }
   /* جمناي = الكاتب الأساسي: يمرّ على كل المفاتيح وكل نماذجها، والمهلة الكلية واحدة لا تتجزّأ */
-  async function gemRun(pic, prompt, signal, budgetMs, pre) {
+  async function gemRun(pic, prompt, signal, budgetMs, pre, extra) {
     const ks = (pre && pre.gem) || await entries('gemini');
     if (!ks.length) throw new Error('لا يوجد مفتاح Gemini — أضفه من: الإعدادات ← مفاتيح الذكاء الاصطناعي');
     const t0 = Date.now(), total = +budgetMs || 90000;
@@ -981,7 +1552,7 @@ Output must start with { and end with } and nothing else.`;
     for (const k of ks) {
       if (left() < 12000) { errs.push('انتهت المهلة المخصّصة لجمناي قبل تجربة بقية المفاتيح'); break; }
       try {
-        return await geminiAttempt(pic.base64, pic.mime, k.key, prompt, signal, left(), k);
+        return await geminiAttempt(pic.base64, pic.mime, k.key, prompt, signal, left(), k, extra);
       } catch (e) {
         if (e && e.cancelled) throw e;
         if (e && e.keyBad && typeof AIHub !== 'undefined' && AIHub.markBad) AIHub.markBad(k.id, e.message);
@@ -995,12 +1566,12 @@ Output must start with { and end with } and nothing else.`;
     throw er;
   }
   /* القارئ الثاني: لا يكرّر مفتاحاً ولا ينافس جمناي، والكتم على المفتاح نفسه ثلاث دقائق */
-  async function otherRun(pic, prompt, signal, budgetMs, pre) {
+  async function otherRun(pic, prompt, signal, budgetMs, pre, extra) {
     const ks = (pre && pre.sec) || await secEntries();
     if (!ks.length) throw new Error(mutedNotes().length ? mutedNotes()[0] : 'لا مفتاح مزوّد صور ثانٍ (Groq أو Grok) — اختياري لكنه يرفع الدقة');
     const errs = [];
     for (const k of ks) {
-      try { return await otherAttempt(k, pic, prompt, signal, budgetMs); }
+      try { return await otherAttempt(k, pic, prompt, signal, budgetMs, extra); }
       catch (e) {
         if (e && e.cancelled) throw e;
         if (e && e.keyBad && typeof AIHub !== 'undefined' && AIHub.markBad) AIHub.markBad(k.id, e.message);
@@ -1022,23 +1593,25 @@ Output must start with { and end with } and nothing else.`;
     return { v: list.find(x => key(x) === best), agree: bn >= 2 || list.length <= 1 };
   }
   const itDose = it => String(it.doseV || '') + String(it.doseU || '');
-  /* ★ سطرٌ واحد فقط عند التطابق التام: الاسم مجرَّداً، والجرعة، والمُتميِّز.
-     اختلاف الجرعة يعني صنفاً آخر على الورقة — غلوكوفاج 500 و800 و1000 وXR ثلاثة أسطر أو أربعة،
-     ولا يدمجها الماسح ولا يحذف منها سطراً؛ يدمج فقط حين يكون القارئان قد كتبا نفس السطر. */
+  /* ★ سطرٌ واحد فقط عند تطابق الاسم المكتوب 100%: لا تجريد ولا تخمين —
+     «بندول اخضر» و«بندول كولد فلو» سطران، ونفس الاسم بجرعتين مختلفتين سطران.
+     الدمج داخل الماسح فقط بين القارئَين لنفس السطر المؤكَّد؛ وغير ذلك يبقى سطرين
+     حتى الاستيراد، حيث تدمجهما قائمة الشراء إن ثبت أنهما نفس الصنف. */
   function sameLine(a, b) {
-    const ca = brandCore(a.name), cb = brandCore(b.name);
-    if (!ca || !cb || ca !== cb) return false;
+    const na = norm(a.name), nb = norm(b.name);
+    if (!na || !nb || na !== nb) return false;
     const da = doseList([a.name, itDose(a), a.dose].join(' '));
     const db = doseList([b.name, itDose(b), b.dose].join(' '));
     if (da.length && db.length && !sameDose(da, db)) return false;
-    const ma = modSet([a.name, itDose(a)].join(' ')), mb = modSet([b.name, itDose(b)].join(' '));
-    if (ma.size !== mb.size || [...ma].some(m => !mb.has(m))) return false;
     return true;
   }
   function foldInto(hit, x, tag) {
     hit.src = hit.src || {};
     hit.src[tag] = x;
     if (!hit.readers.includes(tag)) hit.readers.push(tag);
+    if (!hit.read && x.read) hit.read = x.read;
+    hit.audited = false;
+    hit.audit = null;
     const FNUM = ['qty', 'price', 'bonusQty', 'total'];
     FNUM.forEach(f => {
       const a = +hit[f] || 0, b = +x[f] || 0;
@@ -1057,17 +1630,63 @@ Output must start with { and end with } and nothing else.`;
     if (lat(x.name) > lat(hit.name)) hit.name = x.name;
   }
   /* ★ دمج القارئَين سطراً بسطر: الاسم المجرَّد + الجرعة + الشكل تحسم التطابق، وكل اختلاف يبقى موسوماً للمراجعة */
+  function debtNumber(value) {
+    if (value === null || value === undefined || value === '' || typeof value === 'boolean') return null;
+    if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+    const text = String(value).replace(/[٠-٩]/g, d => String(d.charCodeAt(0) - 0x0660))
+      .replace(/[۰-۹]/g, d => String(d.charCodeAt(0) - 0x06F0)).replace(/[٫٬,]/g, m => m === '٫' ? '.' : '').replace(/\s/g, '');
+    const negative = /^\(.*\)$/.test(text);
+    const matches = (negative ? text.slice(1, -1) : text).match(/-?\d+(?:\.\d+)?/g);
+    if (!matches || !matches.length) return null;
+    const parsed = Number(matches[matches.length - 1]);
+    return Number.isFinite(parsed) ? (negative ? -parsed : parsed) : null;
+  }
+  function printedDebt(obj, kind) {
+    const keys = kind === 'current'
+      ? ['current_debt', 'currentDebt', 'debt_after', 'debtAfter', 'new_debt', 'newDebt', 'current_balance', 'total_debt']
+      : ['previous_debt', 'previousDebt', 'old_debt', 'oldDebt', 'debt_before', 'debtBefore', 'previous_balance', 'prior_debt'];
+    for (const key of keys) { const value = debtNumber(obj[key]); if (value !== null) return value; }
+    return null;
+  }
   function mergeReads(books) {
-    const out = { supplier: '', listNum: '', items: [], readers: books.map(b => b.tag) };
+    const out = {
+      supplier: '', listNum: '', invoiceTs: null, invoiceTimeKnown: false, items: [], readers: books.map(b => b.tag),
+      rawReads: books.map(b => ({ reader: b.tag, text: String((b.out && b.out.rawText) || b.rawText || ''), at: Date.now() }))
+    };
     const sup = books.map(b => b.out.supplier).filter(Boolean);
     const ln = books.map(b => b.out.listNum).filter(Boolean);
     if (sup.length) { const m = majority(sup, false); out.supplier = String(m ? m.v : sup[0]); }
     if (ln.length) { const m = majority(ln, false); out.listNum = String(m ? m.v : ln[0]); }
+    const dates = books.map(b => b.out.invoiceTs).filter(ts => InvoiceDateTime.valid(ts));
+    if (dates.length) {
+      const m = majority(dates, true);
+      out.invoiceTs = m ? +m.v : dates[0];
+      out.invoiceTimeKnown = books.some(b => +b.out.invoiceTs === out.invoiceTs && b.out.invoiceTimeKnown);
+    }
+    ['previous', 'current'].forEach(kind => {
+      const values = books.map(b => printedDebt(b.out, kind));
+      const present = values.filter(v => v !== null);
+      out[kind + 'Debt'] = present.length ? present[0] : null;
+      out[kind + 'DebtDisputed'] = present.length > 1 && present.some(v => Math.abs(v - present[0]) > 0.005);
+      out[kind + 'DebtRaw'] = present.length ? String(present[0]) : '';
+    });
+    const debtMetas = books.map(b => ({ page: Math.max(1, Math.min(2, Number(b.out.debtPage) || 1)),
+      confidence: ['high', 'medium', 'low'].includes(String(b.out.debtConfidence || '').toLowerCase()) ? String(b.out.debtConfidence).toLowerCase() : '' }));
+    out.debtPage = debtMetas[0] ? debtMetas[0].page : 1;
+    out.debtConfidence = debtMetas.map(x => x.confidence).find(Boolean) || '';
+    out.debtReadersAgree = books.length < 2 || !(out.previousDebtDisputed || out.currentDebtDisputed);
+    out.rawReads = out.rawReads.map((read, index) => ({ ...read, debt: {
+      previousDebt: printedDebt(books[index].out, 'previous'), currentDebt: printedDebt(books[index].out, 'current'),
+      evidence: String(books[index].out.debtEvidence || ''), ...debtMetas[index]
+    } }));
+    const evidence = books.map(b => String(b.out.debtEvidence || '')).filter(Boolean);
+    out.debtEvidence = evidence[0] || '';
     const two = books.length > 1;
     const merged = [];
     books.forEach(b => {
       (b.out.items || []).forEach(x => {
-        const hit = merged.find(mg => sameLine(mg, x));
+        /* الدمج عبر القارئَين فقط: سطران متطابقان من نفس القارئ قد يكونان دفعتين على الورقة — يبقيان سطرين */
+        const hit = merged.find(mg => !mg.readers.includes(b.tag) && sameLine(mg, x));
         if (hit) foldInto(hit, x, b.tag);
         else {
           const c = Object.assign({}, x, { readers: [b.tag], src: {}, diff: [], solo: two });
@@ -1079,16 +1698,32 @@ Output must start with { and end with } and nothing else.`;
     merged.forEach(it => { it.solo = two && it.readers.length < 2; it.dose = itDose(it); out.items.push(it); });
     return out;
   }
+  async function rememberScanRead(merged) {
+    try {
+      const old = await DB.get('meta', 'scanReads');
+      const reads = Array.isArray(old && old.reads) ? old.reads : [];
+      reads.unshift({
+        id: 'read-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8),
+        at: Date.now(), supplier: merged.supplier || '', listNum: merged.listNum || '',
+        itemCount: (merged.items || []).length, rawReads: merged.rawReads || [],
+      });
+      await DB.put('meta', { id: 'scanReads', v: 1, reads: reads.slice(0, 12) });
+    } catch (_) {}
+  }
   /* ★ القارئان معاً: جمناي أساسي والثاني من مفاتيحك — أول نتيجة تكفي والثاني يُنتظر 12 ثانية فقط.
      المفاتيح تُقرأ مرة واحدة في الأعلى وتُمرَّر هنا، فلا ينتظر الماسح مركز المفاتيح مرتين في المحاولة */
   async function readBoth(pic, signal, budgetMs, pre) {
     await loadCfg();
+    const pages = (Array.isArray(pic) ? pic : [pic]).filter(Boolean).slice(0, 2);
+    const first = pages[0];
+    if (!first) throw new Error('لا توجد صورة للقراءة');
+    const extra = pages.slice(1);
     const g = +budgetMs || 90000;
     const gem = (pre && pre.gem) || await entries('gemini');
     const sec = (pre && pre.sec) || (cfg.dual ? await secEntries() : []);
     const jobs = [];
-    if (gem.length) jobs.push({ tag: 'Gemini', run: () => gemRun(pic, PROMPT, signal, g, { gem }) });
-    if (cfg.dual && sec.length) jobs.push({ tag: PROV_LAB[sec[0].provider] || sec[0].provider, soft: true, run: () => otherRun(pic, PROMPT, signal, Math.min(g, 60000), { sec }) });
+    if (gem.length) jobs.push({ tag: 'Gemini', run: () => gemRun(first, PROMPT, signal, g, { gem }, extra) });
+    if (cfg.dual && sec.length) jobs.push({ tag: PROV_LAB[sec[0].provider] || sec[0].provider, soft: true, run: () => otherRun(first, PROMPT, signal, Math.min(g, 60000), { sec }, extra) });
     if (!jobs.length) throw new Error(mutedNotes().length
       ? `${mutedNotes()[0]} — ولا يوجد مفتاح Gemini: أضفه من الإعدادات ← مفاتيح الذكاء الاصطناعي`
       : 'لا مفتاح قراءة — أضف مفتاح Gemini من: الإعدادات ← مفاتيح الذكاء الاصطناعي');
@@ -1116,6 +1751,7 @@ Output must start with { and end with } and nothing else.`;
     const merged = mergeReads(books);
     merged.fails = fails.map(f => f.msg);
     merged.notes = notes.concat(mutedNotes());
+    await rememberScanRead(merged);
     return merged;
   }
   /* ═══ جولة تدقيق ثانية على الأسطر المريبة فقط ═══ */
@@ -1132,6 +1768,9 @@ Return ONLY JSON: {"items":[{"idx":0,"seen":true,"name":"","sci":"","dose_value"
     return out.slice(0, 24);
   }
   async function verifyUncertain(items, idxs, pic, signal, budgetMs) {
+    const pages = (Array.isArray(pic) ? pic : [pic]).filter(Boolean).slice(0, 2);
+    const first = pages[0], extra = pages.slice(1);
+    if (!first) return;
     const lines = idxs.map(i => {
       const it = items[i];
       return `idx=${i} name="${it.name}" sci="${it.sci || ''}" dose="${itDose(it)}" form="${it.form || ''}" expiry="${it.expiry || ''}" company="${it.company || ''}" qty=${+it.qty || 0} bonus=${+it.bonusQty || 0} price=${+it.price || 0}`;
@@ -1139,8 +1778,8 @@ Return ONLY JSON: {"items":[{"idx":0,"seen":true,"name":"","sci":"","dose_value"
     const prompt = VP + '\n' + lines;
     const ms = Math.max(15000, Math.min(+budgetMs || 40000, 40000));
     const jobs = [];
-    if ((await entries('gemini')).length) jobs.push(gemRun(pic, prompt, signal, ms).catch(e => { if (e && e.cancelled) throw e; return ''; }));
-    if (cfg.dual && !grokDead()) jobs.push(otherRun(pic, prompt, signal, ms).catch(e => { if (e && e.cancelled) throw e; return ''; }));
+    if ((await entries('gemini')).length) jobs.push(gemRun(first, prompt, signal, ms, null, extra).catch(e => { if (e && e.cancelled) throw e; return ''; }));
+    if (cfg.dual && !grokDead()) jobs.push(otherRun(first, prompt, signal, ms, null, extra).catch(e => { if (e && e.cancelled) throw e; return ''; }));
     if (!jobs.length) return;
     const texts = await Promise.all(jobs);
     const votes = Object.create(null);
@@ -1162,6 +1801,7 @@ Return ONLY JSON: {"items":[{"idx":0,"seen":true,"name":"","sci":"","dose_value"
     const TXT = { name: 'name', sci: 'sci', form: 'form', expiry: 'expiry', company: 'company' };
     Object.keys(votes).forEach(ks => {
       const it = items[+ks], v = votes[ks];
+      it.audited = false; it.audit = null;
       const seen = (v.seen || []).map(x => x === false || x === 'false' || x === 0);
       if (seen.length >= 2 && seen.every(Boolean)) { it.dropped = true; return; }
       const apply = (field, key, numeric) => {
@@ -1244,6 +1884,22 @@ Return ONLY JSON: {"items":[{"idx":0,"seen":true,"name":"","sci":"","dose_value"
     }
     return out;
   }
+  function printedInvoiceTime(obj, raw) {
+    const explicit = InvoiceDateTime.parse(obj.invoice_date || obj.invoiceDate || obj.date || '', obj.invoice_time || obj.invoiceTime || obj.time || '');
+    if (explicit) return explicit;
+    const header = String(raw || '').split(/"items"\s*:/)[0].slice(0, 1800);
+    const dateRe = /(\d{4}[/.-]\d{1,2}[/.-]\d{1,2}|\d{1,2}[/.-]\d{1,2}[/.-]\d{4})/g;
+    const dates = [...header.matchAll(dateRe)];
+    if (!dates.length) return null;
+    const labeled = dates.find(m => /(?:تاريخ|التاريخ|date)\s*[:\-]?\s*$/i.test(header.slice(Math.max(0, m.index - 30), m.index)));
+    const match = labeled || dates[0];
+    const nearby = header.slice(match.index + match[0].length, match.index + match[0].length + 45);
+    const clock = /(?:[T\s,:|-]|^)(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?/i.exec(nearby);
+    const parsed = InvoiceDateTime.parse(match[0], clock ? clock[0].trim() : '');
+    if (!parsed) return null;
+    parsed.timeKnown = !!clock;
+    return parsed;
+  }
   function parseText(text) {
     let raw = String(text || '').replace(/```json|```/g, '').trim();
     let obj = null;
@@ -1288,21 +1944,40 @@ Return ONLY JSON: {"items":[{"idx":0,"seen":true,"name":"","sci":"","dose_value"
         bonusOn: String(x.bonus_on || x.bonusOn || '').trim(),
         price: +x.unit_price || +x.price || 0,
         total: +x.total || 0,
+        read: String(x.read || '').trim(),
+        raw: x,
       };
     }).filter(x => x.name);
-    return { supplier: String(obj.supplier || '').trim(), listNum: String(obj.list_no || obj.listNo || obj.list_num || '').trim(), items };
+    const invoice = printedInvoiceTime(obj, raw);
+    return { supplier: String(obj.supplier || '').trim(), listNum: String(obj.list_no || obj.listNo || obj.list_num || '').trim(),
+      invoiceTs: invoice ? invoice.ts : null, invoiceTimeKnown: !!(invoice && invoice.timeKnown), items, rawText: raw,
+      previousDebt: printedDebt(obj, 'previous'), currentDebt: printedDebt(obj, 'current'),
+      previousDebtRaw: obj.previous_debt != null ? String(obj.previous_debt) : '',
+      currentDebtRaw: obj.current_debt != null ? String(obj.current_debt) : '',
+      debtEvidence: String(obj.debt_evidence || obj.debtEvidence || '').trim(),
+      debtPage: Math.max(1, Math.min(2, Number(obj.debt_page) || 1)),
+      debtConfidence: ['high', 'medium', 'low'].includes(String(obj.debt_confidence || obj.debtConfidence || '').toLowerCase()) ? String(obj.debt_confidence || obj.debtConfidence).toLowerCase() : '' };
   }
 
+  function scanEvidenceOf(it) {
+    return {
+      read: String(it.read || ''),
+      name: String(it.name || ''), sci: String(it.sci || ''), dose: lineDose(it),
+      form: String(it.form || ''), company: String(it.company || ''),
+      audit: it.audit || null,
+    };
+  }
   /* ★ البونص يرجع إلى سطر الشراء: صف مجاني بلا سعر أو «10+1» → سطر واحد في القائمة فقط */
   /* ★ البونص يعود إلى سطر الشراء نفسه — لا إلى أي سطر بنفس البراند:
-     بونص «غلوكوفاج 500» لا يُلصَق بشراء «غلوكوفاج 1000»، وإلا ضاع سطر من الورقة */
+     بونص «غلوكوفاج 500» لا يُلصَق بشراء «غلوكوفاج 1000»، وإلا ضاع سطر من الورقة.
+     التطابق هنا أيضاً 100% بالاسم المكتوب (كلمات البونص وحدها تُستبعد لأنها ليست من اسم الصنف). */
   function bonusParent(free, paid) {
-    const a = brandCore(free.bonusOn || free.name), b = brandCore(paid.name);
-    if (!a || !b || !(a === b || a.includes(b) || b.includes(a))) return false;
+    const strip = s => norm(String(s || '').replace(/(?:\b(?:bonus|free|gift|offer)\b|هدية|مجاني|مجانا|بونص)/gi, ' '));
+    const a = strip(free.bonusOn || free.name), b = norm(paid.name);
+    if (!a || !b || a !== b) return false;
     const da = doseList([free.name, itDose(free)].join(' ')), db = doseList([paid.name, itDose(paid)].join(' '));
     if (da.length && db.length && !sameDose(da, db)) return false;
-    const ma = modSet([free.name, itDose(free)].join(' ')), mb = modSet([paid.name, itDose(paid)].join(' '));
-    return !(ma.size !== mb.size || [...ma].some(m => !mb.has(m)));
+    return true;
   }
   function mergeBonus(list) {
     const out = [];
@@ -1333,31 +2008,79 @@ Return ONLY JSON: {"items":[{"idx":0,"seen":true,"name":"","sci":"","dose_value"
       if (!(bq > 0) || !it.productId) return a;
       const p = findProd(it.productId);
       if (!(+it.qty > 0)) { toast(`سطر «${it.name}» فيه بونص بلا عدد شراء — أكمل الكمية ليُسجَّل البونص`, 'r'); return a; }
+      const ui = p ? scannerUnitIdxOf(it, p) : 0;
+      const units = scannerRowUnits(it, p);
       a.push({ productId: it.productId, productName: (p && p.brandName) || it.name,
-        unitIdx: 0, unitName: p ? p.units[0].name : 'قطعة', buyQty: +it.qty, bonusQty: bq,
+        unitIdx: ui, unitName: (units[ui] && units[ui].name) || 'قطعة', buyQty: +it.qty, bonusQty: bq,
         buyPrice: Math.max(0, +it.price || 0), note: 'بونص مقروء من قائمة ورقية' });
       return a;
     }, []);
   }
 
+  async function imageFingerprint(dataUrl) {
+    const raw = atob(String(dataUrl).split(',')[1] || '');
+    const bytes = Uint8Array.from(raw, c => c.charCodeAt(0));
+    if (window.crypto && crypto.subtle) {
+      const hash = await crypto.subtle.digest('SHA-256', bytes);
+      return [...new Uint8Array(hash)].map(x => x.toString(16).padStart(2, '0')).join('');
+    }
+    let hash = 2166136261;
+    bytes.forEach(byte => { hash ^= byte; hash = Math.imul(hash, 16777619); });
+    return 'fnv1a-' + (hash >>> 0).toString(16);
+  }
+
   function mount(rootEl, { onImport }) {
-    let items = [], supplier = '', listNum = '', lastImage = '';   // supplier + listNum من رأس الورقة — يملآن قائمة الشراء تلقائياً
+    let items = [], supplier = '', listNum = '', invoiceTs = null, invoiceTimeKnown = false, rawReads = [], lastImage = '', lastImages = [];
+    let previousDebt = null, currentDebt = null, previousDebtRaw = '', currentDebtRaw = '', debtEvidence = '', debtDisputed = false;
+    let debtEvidenceRef = null, debtManual = false;
+    const resetDebt = () => {
+      resetDebt();
+      debtEvidenceRef = null; debtManual = false;
+    };
     rootEl.innerHTML = '';
+    const copyDraft = () => ({
+      items: JSON.parse(JSON.stringify(items)), supplier, listNum, invoiceTs, invoiceTimeKnown, rawReads: JSON.parse(JSON.stringify(rawReads)),
+      lastImage, lastImages: [...lastImages], previousDebt, currentDebt, previousDebtRaw, currentDebtRaw, debtEvidence, debtDisputed,
+      debtEvidenceRef: debtEvidenceRef ? JSON.parse(JSON.stringify(debtEvidenceRef)) : null, debtManual
+    });
+    mounted = {
+      capture: () => rootEl.isConnected ? copyDraft() : null,
+      restore: saved => {
+        if (!rootEl.isConnected || !saved || typeof saved !== 'object') return;
+        abortCur();
+        items = Array.isArray(saved.items) ? JSON.parse(JSON.stringify(saved.items)) : [];
+        supplier = String(saved.supplier || '');
+        listNum = String(saved.listNum || '');
+        invoiceTs = InvoiceDateTime.valid(saved.invoiceTs);
+        invoiceTimeKnown = saved.invoiceTimeKnown !== false;
+        rawReads = Array.isArray(saved.rawReads) ? JSON.parse(JSON.stringify(saved.rawReads)) : [];
+        lastImage = String(saved.lastImage || '');
+        lastImages = Array.isArray(saved.lastImages) ? [...saved.lastImages] : [];
+        previousDebt = debtNumber(saved.previousDebt); currentDebt = debtNumber(saved.currentDebt);
+        previousDebtRaw = String(saved.previousDebtRaw || (previousDebt === null ? '' : previousDebt));
+        currentDebtRaw = String(saved.currentDebtRaw || (currentDebt === null ? '' : currentDebt));
+        debtEvidence = String(saved.debtEvidence || ''); debtDisputed = !!saved.debtDisputed;
+        debtEvidenceRef = saved.debtEvidenceRef ? JSON.parse(JSON.stringify(saved.debtEvidenceRef)) : null;
+        debtManual = !!saved.debtManual;
+        if (items.length) drawTable(lastImages, {});
+        else { stage.innerHTML = ''; fileInp.value = ''; }
+      }
+    };
 
     const fileInp = document.createElement('input');
-    fileInp.type = 'file'; fileInp.accept = 'image/*'; fileInp.style.display = 'none';
+    fileInp.type = 'file'; fileInp.accept = 'image/*'; fileInp.multiple = true; fileInp.style.display = 'none';
 
     const drop = document.createElement('div');
     drop.className = 'scan-drop';
     drop.innerHTML = `
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
-      <div style="font-weight:900;font-size:16px">ارفع صورة الفاتورة الورقية</div>
-      <div style="font-weight:700;font-size:12.5px;margin-top:4px">اضغط للاختيار أو اسحب الصورة هنا — يدعم فواتير المذاخر العراقية</div>`;
+      <div style="font-weight:900;font-size:16px">ارفع صورة الفاتورة أو صفحتَي قائمة واحدة</div>
+      <div style="font-weight:700;font-size:12.5px;margin-top:4px">اختر صورتين معاً أو اسحبهما هنا — الأولى لبداية القائمة والثانية للملحق، وتُقرآن كقائمة واحدة</div>`;
     drop.onclick = () => fileInp.click();
     drop.ondragover = e => { e.preventDefault(); drop.classList.add('over'); };
     drop.ondragleave = () => drop.classList.remove('over');
-    drop.ondrop = e => { e.preventDefault(); drop.classList.remove('over'); if (e.dataTransfer.files[0]) handle(e.dataTransfer.files[0]); };
-    fileInp.onchange = () => { if (fileInp.files[0]) handle(fileInp.files[0]); };
+    drop.ondrop = e => { e.preventDefault(); drop.classList.remove('over'); if (e.dataTransfer.files.length) handle([...e.dataTransfer.files].slice(0, 2)); };
+    fileInp.onchange = () => { if (fileInp.files.length) handle([...fileInp.files].slice(0, 2)); };
 
     const stage = document.createElement('div');
     stage.style.marginTop = '16px';
@@ -1370,14 +2093,14 @@ Return ONLY JSON: {"items":[{"idx":0,"seen":true,"name":"","sci":"","dose_value"
       const gone = () => { if (rootEl.isConnected) seen = true; return seen && !rootEl.isConnected; };
       const wait = ms => new Promise(r => setTimeout(r, ms));
       /* ★ إغلاق التبويب يُسقط القراءة الجارية: كانت تبقى تحرق المهلة والرصيد وتكتب في صفحة ميتة */
-      const stop = () => { stopped = true; try { abortcur(); } catch (_) {} if (ref) { try { ref.off(); } catch (_) {} ref = null; } };
+      const stop = () => { stopped = true; try { abortCur(); } catch (_) {} if (ref) { try { ref.off(); } catch (_) {} ref = null; } };
       window._scanInboxOff = stop;
-      const toFile = dataUrl => {
+      const toFile = (dataUrl, name) => {
         const m = /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl || '');
         if (!m) return null;
         const bin = atob(m[2]), arr = new Uint8Array(bin.length);
         for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
-        return new File([arr], 'phone-scan.jpg', { type: m[1] });
+        return new File([arr], name, { type: m[1] });
       };
       const onPhoto = snap => { chain = chain.then(async () => {
         if (stopped) return;
@@ -1388,14 +2111,24 @@ Return ONLY JSON: {"items":[{"idx":0,"seen":true,"name":"","sci":"","dose_value"
         }
         const claim = await r.child('status').transaction(cur => cur === 'new' ? 'processing' : undefined);
         if (!claim.committed) return;
-        const file = toFile(v.image);
-        if (!file) { await r.update({ status: 'failed', image: null }); return; }
-        while (!stopped && !gone() && stage.querySelector('.editable-table')) await wait(1500);
-        if (stopped || gone()) { await r.child('status').set('new'); return; }
-        toast('وصلت صورة من الجوال — جارٍ القراءة…');
-        await handle(file);
-        if (stage.querySelector('.editable-table')) await r.update({ status: 'done', image: null });
-        else await r.update({ status: 'failed', image: null });
+        try {
+          const rawPages = Array.isArray(v.images) ? v.images
+            : (v.images && typeof v.images === 'object' ? Object.values(v.images) : []);
+          const pages = (rawPages.length ? rawPages : [v.image]).slice(0, 2);
+          const files = pages.map((p, i) => toFile(p, `phone-scan-page-${i + 1}.jpg`)).filter(Boolean);
+          if (!files.length) { await r.update({ status: 'failed', message: 'الصور الواصلة من الجوال غير صالحة', image: null, images: null }); return; }
+          while (!stopped && !gone() && stage.querySelector('.editable-table')) await wait(1500);
+          if (stopped || gone()) { await r.child('status').set('new'); return; }
+          await r.update({ status: 'processing', message: files.length > 1 ? 'الحاسوب يقرأ صفحتَي القائمة معاً…' : 'الحاسوب يقرأ صورة القائمة…' });
+          toast(files.length > 1 ? 'وصلت قائمة من صفحتين من الجوال — جارٍ القراءة…' : 'وصلت صورة من الجوال — جارٍ القراءة…');
+          const ok = await handle(files);
+          if (stopped || gone()) { await r.child('status').set('new'); return; }
+          if (ok && stage.querySelector('.editable-table')) await r.update({ status: 'done', message: 'ظهرت نتائج القائمة في الماسح', finishedAt: Date.now(), image: null, images: null });
+          else await r.update({ status: 'failed', message: 'لم تكتمل قراءة القائمة في الحاسوب', finishedAt: Date.now(), image: null, images: null });
+        } catch (e) {
+          console.warn('scanInbox:', e);
+          if (!stopped && !gone()) await r.update({ status: 'failed', message: 'تعذّرت قراءة القائمة في الحاسوب', finishedAt: Date.now(), image: null, images: null }).catch(() => {});
+        }
       }).catch(e => console.warn('scanInbox:', e)); };
       (async () => {
         while (!stopped && !gone() && !(typeof Sync !== 'undefined' && Sync.ready && Sync.db)) await wait(1500);
@@ -1412,17 +2145,26 @@ Return ONLY JSON: {"items":[{"idx":0,"seen":true,"name":"","sci":"","dose_value"
     const isNow = t => t === token && stage.isConnected;
     const abortCur = () => { const c = cur; cur = null; if (c) { try { c.ctl.abort(); } catch (_) {} } };
 
-    async function handle(file) {
+    async function handle(input) {
+      const tabId = rootEl.closest('.tab-pane')?.dataset.tab;
+      const tab = (typeof tabs !== 'undefined' ? tabs : []).find(t => t.id === tabId);
+      return ActionHistory.perform('قراءة فاتورة', tab, () => handleRaw(input));
+    }
+    async function handleRaw(input) {
+      const files = (Array.isArray(input) ? input : [input]).filter(Boolean).slice(0, 2);
+      if (!files.length) return false;
       await loadCfg();
+      await loadAliases();
       abortCur();
+      lastImage = ''; lastImages = [];
       const my = newToken();
-      stage.innerHTML = `<div class="readonly-banner" style="margin-top:4px">جارٍ فحص الصورة والمفاتيح…</div>`;
+      stage.innerHTML = `<div class="readonly-banner" style="margin-top:4px">جارٍ فحص ${files.length > 1 ? 'صفحتَي القائمة' : 'الصورة'} والمفاتيح…</div>`;
       const gem = await entries('gemini');
       const sec = cfg.dual ? await secEntries() : [];
-      if (!isNow(my)) return;
+      if (!isNow(my)) return false;
       if (!gem.length && !sec.length) {
         stage.innerHTML = `<div class="readonly-banner" style="border-color:var(--red-soft);background:var(--red-ghost);color:var(--red)">
-          <b>الصورة مقبولة، لكن لا يوجد مفتاح قراءة جاهز</b> — ضعه في: الإعدادات ← مفاتيح الذكاء الاصطناعي (نفس المفاتيح تُستعمل في الماسح والإدخال السريع والموسوعة).
+          <b>${files.length > 1 ? 'صفحتا القائمة مقبولتان' : 'الصورة مقبولة'}، لكن لا يوجد مفتاح قراءة جاهز</b> — ضعه في: الإعدادات ← مفاتيح الذكاء الاصطناعي (نفس المفاتيح تُستعمل في الماسح والإدخال السريع والموسوعة).
           <br>عدد المفاتيح المسجّلة عندك الآن: <b>${(typeof AIHub !== 'undefined' && AIHub.count) ? AIHub.count() : 0}</b> — والمفتاح الموسوم «مرفوض» يُجرَّب على أي حال بعد المفاتيح الحيّة، فلا تحجبُه تصفيراً ولا تعطيلاً.</div>`;
         stage.append(h('div', { style: { display: 'flex', gap: '10px', marginTop: '10px', flexWrap: 'wrap' } },
           h('button', { class: 'btn b', onclick: () => {
@@ -1432,26 +2174,32 @@ Return ONLY JSON: {"items":[{"idx":0,"seen":true,"name":"","sci":"","dose_value"
               else openTab('settings', { state: { section: 'ai' } });
             } catch (_) { toast('افتح الإعدادات ثم قسم «مفاتيح الذكاء الاصطناعي»', 'b'); }
           } }, h('span', { html: icon('lock') }), 'مفاتيح الذكاء الاصطناعي'),
+          h('button', { class: 'btn g', onclick: () => { resetTemporary(); handle(files); } }, h('span', { html: icon('refresh') }), 'إعادة المحاولة بنفس الصورة'),
           h('button', { class: 'btn n', onclick: () => { stage.innerHTML = ''; fileInp.value = ''; } }, 'إلغاء')));
-        return;
+        return false;
       }
-      const pic = await prepImage(file);
-      if (!isNow(my)) return;
-      if (!pic) { stage.innerHTML = `<div class="readonly-banner"><b>تعذّر فتح ملف الصورة</b></div>`; return; }
-      lastImage = pic.dataUrl;
-      run(pic, { gem, sec });
+      const pics = (await Promise.all(files.map(prepImage))).filter(Boolean);
+      if (!isNow(my)) return false;
+      if (pics.length !== files.length) { stage.innerHTML = `<div class="readonly-banner"><b>تعذّر فتح إحدى الصور — أعد اختيار صفحتَي القائمة معاً</b></div>`; return false; }
+      lastImages = pics.map(p => p.dataUrl);
+      lastImage = lastImages[0];
+      return await run(pics, { gem, sec });
     }
 
     /* ★ القراءة الفعلية: مهلة كلية واحدة، ميزانية محسوبة على قدر النموذج، والدليل على المفتاح ونموذجِه */
-    async function run(pic, pre) {
+    async function run(input, pre) {
+      const pics = (Array.isArray(input) ? input : [input]).filter(Boolean).slice(0, 2);
+      const pic = pics[0];
+      if (!pic) return false;
       await loadCfg();
+      await loadAliases();
       abortCur();
       const my = newToken();
       const gem = (pre && pre.gem) || await entries('gemini');
       const sec = (pre && pre.sec) || (cfg.dual ? await secEntries() : []);
-      if (!isNow(my)) return;
+      if (!isNow(my)) return false;
       const both = !!(gem.length && sec.length);
-      const LIMIT = 110000;
+      const LIMIT = pics.length > 1 ? 150000 : 120000;
       const t0 = Date.now();
       const left = () => Math.max(0, LIMIT - (Date.now() - t0));
       const who = [gem.length ? 'Gemini' : '', sec.length ? (PROV_LAB[sec[0].provider] || sec[0].provider) : ''].filter(Boolean).join('  ✕  ') || 'الذكاء';
@@ -1466,12 +2214,13 @@ Return ONLY JSON: {"items":[{"idx":0,"seen":true,"name":"","sci":"","dose_value"
           : `مرّت ${secs} ثانية — إن طالت اضغط «إلغاء» ثم «إعادة المحاولة بنفس الصورة»`;
       }, 1000);
       const stop = setTimeout(() => { try { ctl.abort(); } catch (_) {} }, LIMIT);
+      const previews = pics.map((p, i) => `<div style="flex:1;min-width:220px;text-align:center"><img class="scan-preview" src="${p.dataUrl}"><div style="font-size:12px;font-weight:800;color:var(--muted);margin-top:5px">${pics.length > 1 ? `صفحة ${i + 1} — ${i ? 'الملحق / بقية المواد' : 'بداية القائمة'}` : 'صورة القائمة'}</div></div>`).join('');
       stage.innerHTML = `
         <div style="display:flex;gap:18px;flex-wrap:wrap">
-          <img class="scan-preview" src="${pic.dataUrl}">
+          ${previews}
           <div style="flex:1;min-width:260px;display:flex;flex-direction:column;gap:12px;justify-content:center">
             <div class="spinner"></div>
-            <div id="scMsg" style="text-align:center;font-weight:800;color:var(--muted)">${esc(who)} يقرأ الفاتورة${both ? ' (قارئان في نفس اللحظة)' : ''} ثم يطابقها مع مخزنك…<br><span id="scTime" dir="ltr">تم رفع الصورة — جارٍ القراءة…</span></div>
+            <div id="scMsg" style="text-align:center;font-weight:800;color:var(--muted)">${esc(who)} يقرأ ${pics.length > 1 ? 'صفحتَي القائمة كقائمة واحدة' : 'الفاتورة'}${both ? ' (قارئان في نفس اللحظة)' : ''} ثم يطابقها مع مخزنك…<br><span id="scTime" dir="ltr">تم رفع ${pics.length > 1 ? 'الصورتين' : 'الصورة'} — جارٍ القراءة…</span></div>
             <div style="display:flex;justify-content:center"><button id="scCancel" class="btn n">إلغاء</button></div>
           </div>
         </div>`;
@@ -1479,26 +2228,41 @@ Return ONLY JSON: {"items":[{"idx":0,"seen":true,"name":"","sci":"","dose_value"
       if (cb) cb.onclick = () => { try { ctl.abort(); } catch (_) {} };
       const say = t => { if (!isNow(my)) return; const n = stage.querySelector('#scMsg'); if (n) n.innerHTML = t; };
       try {
-        const res = await readBoth(pic, ctl.signal, cfg.verify ? Math.min(left(), 70000) : left(), { gem, sec });
+        const res = await readBoth(pics, ctl.signal, cfg.verify ? Math.min(left(), 85000) : left(), { gem, sec });
         if (!isNow(my)) return;
         notes = res.notes || [];
         say('تحليل الأسماء ومطابقتها مع مخزنك…');
         supplier = res.supplier; listNum = res.listNum;
+        invoiceTs = InvoiceDateTime.valid(res.invoiceTs);
+        invoiceTimeKnown = !!res.invoiceTimeKnown;
+        previousDebt = debtNumber(res.previousDebt); currentDebt = debtNumber(res.currentDebt);
+        previousDebtRaw = String(res.previousDebtRaw || (previousDebt === null ? '' : previousDebt));
+        currentDebtRaw = String(res.currentDebtRaw || (currentDebt === null ? '' : currentDebt));
+        debtEvidence = String(res.debtEvidence || '');
+        debtDisputed = !!(res.previousDebtDisputed || res.currentDebtDisputed);
+        debtManual = false;
+        debtEvidenceRef = { source: 'ocr', page: Number(res.debtPage) || 1,
+          confidence: res.debtReadersAgree === false ? 'low' : (res.debtConfidence || ''),
+          readersAgree: res.debtReadersAgree !== false,
+          images: await Promise.all(pics.map(async (page, index) => ({ page: index + 1, sha256: await imageFingerprint(page.dataUrl) }))),
+          rawReads: (res.rawReads || []).map(read => ({ reader: read.reader, debt: read.debt || null })) };
+        rawReads = Array.isArray(res.rawReads) ? res.rawReads : [];
         res.items.forEach(it => { it.company = resolveCompany(it.company); });
         items = mergeBonus(res.items);
-        items.forEach(it => autoLink(it));
+        items.forEach(it => { autoLink(it); syncScannerRow(it); });
         if (cfg.verify) {
           const un = uncertainIdx(items);
           if (un.length && left() > 30000) {
             say(`تدقيق ثانٍ على ${un.length} من الأسطر المريبة (${esc(res.readers.join(' + '))})…`);
-            try { await verifyUncertain(items, un, pic, ctl.signal, Math.max(15000, left() - 10000)); } catch (e) { if (e && e.cancelled) throw e; }
-            items.forEach(it => autoLink(it));
+            try { await verifyUncertain(items, un, pics, ctl.signal, Math.max(15000, left() - 10000)); } catch (e) { if (e && e.cancelled) throw e; }
+            items.forEach(it => { autoLink(it); syncScannerRow(it); });
           } else if (un.length) {
             say(`الوقت كاد ينتهي — تجاوزت التدقيق (${un.length} سطراً تحتاج مراجعتك)…`);
           }
         }
         if (!items.length) throw new Error('لم يُعثر على مواد في الفاتورة');
-        drawTable(pic.dataUrl, res);
+        drawTable(pics.map(p => p.dataUrl), res);
+        return true;
       } catch (e) {
         if (!isNow(my)) return;
         const cancelled = !!(e && e.cancelled) || ctl.signal.aborted;
@@ -1511,15 +2275,15 @@ Return ONLY JSON: {"items":[{"idx":0,"seen":true,"name":"","sci":"","dose_value"
         seen.forEach(n => { if (!notes.includes(n)) notes.push(n); });
         stage.innerHTML = `<div class="readonly-banner" style="border-color:var(--red-soft);background:var(--red-ghost);color:var(--red)">
           <b>${cancelled ? 'أُلغيت القراءة بعد ' + secs + ' ثانية' : 'فشلت القراءة:'}</b> <span style="direction:ltr;unicode-bidi:plaintext;display:inline-block">${esc(msg)}</span><br>
-          ${cancelled ? 'إن كانت الصورة واضحة جرّب «إعادة المحاولة بنفس الصورة».' : 'الصورة محفوظة عندك — جرّب «إعادة المحاولة»: النموذج الذي تعثّر الآن يُترك ويعمل مكانه التالي، فلا تُعاد نفس الغلطة.'}
+          ${cancelled ? 'إن كانت الصورة واضحة جرّب «إعادة المحاولة بنفس الصورة».' : 'الصورة محفوظة عندك — اضغط «إعادة المحاولة بنفس الصورة» لتبدأ من جديد بقائمة نماذج حديثة وبلا تأخير مؤقت.'}
           ${notes.length ? '<br><b>ملاحظة:</b> ' + esc(notes.join(' — ')) : ''}
           ${noKey ? '<br><b>السبب:</b> لا يوجد مفتاح Gemini — ضعه من: الإعدادات ← مفاتيح الذكاء الاصطناعي (يُستعمل في الموسوعة والماسح والإدخال السريع معاً).'
           : dead ? '<br><b>السبب:</b> النموذج غير متاح لمفتاحك (404) — سُحب من قائمة هذا المفتاح ثلاث ساعات، وبقية نماذج مفتاحك تعمل.'
-          : slow ? '<br><b>الحل:</b> النماذج التي جُرِّبت كانت بطيئة هذه المرة — تُترك خمس دقائق من نفسها. اضغط «إعادة المحاولة بنفس الصورة» أو عطّل «قارئان معاً» مؤقتاً.'
+          : slow ? '<br><b>الحل:</b> النماذج التي جُرِّبت كانت بطيئة هذه المرة. اضغط «إعادة المحاولة بنفس الصورة» الآن؛ تُصفّر التأخيرات وتُحدَّث قائمة النماذج.'
           : (both ? '<br>ولو تكرّر الخطأ: اضغط «إعادة المحاولة بنفس الصورة» — القارئ الثاني لا يُنتظر مرتين.'
             : '<br>ولأقصى دقة: أضف مفتاح Groq أو Grok في صفحة المفاتيح ليقرأ مع Gemini قارئٌ ثانٍ وتُحسم الخلافات.')}</div>`;
         stage.append(h('div', { style: { display: 'flex', gap: '10px', marginTop: '10px', flexWrap: 'wrap' } },
-          h('button', { class: 'btn g', onclick: () => run(pic, { gem, sec }) }, h('span', { html: icon('refresh') }), 'إعادة المحاولة بنفس الصورة'),
+          h('button', { class: 'btn g', onclick: () => { resetTemporary(); run(pics); } }, h('span', { html: icon('refresh') }), 'إعادة المحاولة بنفس الصورة'),
           h('button', { class: 'btn b', onclick: () => {
             try {
               const t = (typeof tabs === 'undefined' ? [] : tabs).find(x => x.type === 'settings');
@@ -1527,7 +2291,10 @@ Return ONLY JSON: {"items":[{"idx":0,"seen":true,"name":"","sci":"","dose_value"
               else openTab('settings', { state: { section: 'ai' } });
             } catch (_) { toast('افتح الإعدادات ثم قسم «مفاتيح الذكاء الاصطناعي»', 'b'); }
           } }, h('span', { html: icon('lock') }), 'مفاتيح الذكاء الاصطناعي'),
-          h('button', { class: 'btn n', onclick: () => { abortCur(); items = []; supplier = ''; listNum = ''; lastImage = ''; stage.innerHTML = ''; fileInp.value = ''; } }, 'صورة أخرى')));
+          h('button', { class: 'btn n', onclick: () => { abortCur(); items = []; supplier = ''; listNum = ''; lastImage = ''; lastImages = [];
+            resetDebt();
+            stage.innerHTML = ''; fileInp.value = ''; } }, 'صورة أخرى')));
+        return false;
       } finally {
         clearInterval(tick);
         clearTimeout(stop);
@@ -1537,6 +2304,7 @@ Return ONLY JSON: {"items":[{"idx":0,"seen":true,"name":"","sci":"","dose_value"
     }
 
         function drawTable(imgUrl, scan) {
+      const previews = (Array.isArray(imgUrl) ? imgUrl : [imgUrl]).filter(Boolean);
       stage.innerHTML = '';
       const wrap = document.createElement('div');
       wrap.style.display = 'flex'; wrap.style.flexDirection = 'column'; wrap.style.gap = '14px';
@@ -1557,16 +2325,38 @@ Return ONLY JSON: {"items":[{"idx":0,"seen":true,"name":"","sci":"","dose_value"
       /* ★ رأس الورقة كما قرأه الذكاء: المذخر ورقم القائمة — يصحّحهما هنا إن شاء، ويُملآن قائمة الشراء لحظة الاستيراد */
       const supI = h('input', { value: supplier, placeholder: 'اسم المذخر كما هو مطبوع فوق الورقة' });
       const lnI  = h('input', { value: listNum, placeholder: 'رقم القائمة', dir: 'ltr' });
+      const dtI = h('input', { type: 'datetime-local', value: InvoiceDateTime.inputValue(invoiceTs), title: 'تاريخ ووقت القائمة المطبوعان على الورقة — ليس وقت الحفظ' });
+      const clearDt = h('button', { class: 'mini-btn n', type: 'button', title: 'مسح تاريخ القائمة', onclick: () => { invoiceTs = null; invoiceTimeKnown = false; dtI.value = ''; } }, 'مسح');
+      const applyDt = () => {
+        const parsed = InvoiceDateTime.parse(dtI.value, '');
+        invoiceTs = parsed ? parsed.ts : null;
+        invoiceTimeKnown = !!(parsed && parsed.timeKnown);
+      };
+      dtI.addEventListener('input', applyDt);
+      dtI.addEventListener('change', applyDt);
+      const prevDebtI = moneyInput({ value: previousDebt === null ? '' : previousDebt, placeholder: 'الدين قبل القائمة', min: 0 });
+      const currDebtI = moneyInput({ value: currentDebt === null ? '' : currentDebt, placeholder: 'الدين بعد القائمة', min: 0 });
+      const applyPrevDebt = () => { previousDebt = debtNumber(prevDebtI.value); previousDebtRaw = prevDebtI.value; debtDisputed = false; debtManual = true;
+        if (debtEvidenceRef) debtEvidenceRef = { ...debtEvidenceRef, source: 'manual', confidence: 'manual' }; };
+      const applyCurrDebt = () => { currentDebt = debtNumber(currDebtI.value); currentDebtRaw = currDebtI.value; debtDisputed = false; debtManual = true;
+        if (debtEvidenceRef) debtEvidenceRef = { ...debtEvidenceRef, source: 'manual', confidence: 'manual' }; };
+      prevDebtI.addEventListener('input', applyPrevDebt); prevDebtI.addEventListener('change', applyPrevDebt);
+      currDebtI.addEventListener('input', applyCurrDebt); currDebtI.addEventListener('change', applyCurrDebt);
       supI.addEventListener('input', () => { supplier = supI.value.trim(); });
       lnI.addEventListener('input', () => { listNum = lnI.value.trim(); });
+      const debtNote = h('div', { class: 'sc-debt-note' }, debtDisputed ? 'اختلف القارئان في الدين المطبوع — راجع الصورة وأدخل الرقم الصحيح.' : 'يُقارن الدين السابق بحساب المذخر بعد الاستيراد، وتظهر النتيجة وتحليل الفرق في جانب قائمة الشراء.');
       const headRow = h('div', { class: 'sc-headno' },
         h('label', {}, 'المذخر', supI),
         h('label', {}, 'رقم القائمة', lnI),
-        h('span', {}, 'مقروءان من أعلى الصورة — يُنقلان تلقائياً إلى قائمة الشراء عند «استيراد إلى قائمة الشراء»'));
+        h('label', {}, 'تاريخ ووقت القائمة على الورقة', h('div', { style: { display: 'flex', gap: '6px', alignItems: 'center' } }, dtI, clearDt)),
+        h('label', {}, 'الدين السابق المطبوع', prevDebtI),
+        h('label', {}, 'الدين الحالي المطبوع', currDebtI),
+        h('span', {}, 'رأس الورقة يُنقل إلى قائمة الشراء — وقت الحفظ بالنظام يُسجَّل منفصلاً عند الحفظ'),
+        debtNote);
 
       const tbl = document.createElement('table');
       tbl.className = 'tbl editable-table sc-tbl';
-      tbl.innerHTML = `<thead><tr><th>ت</th><th>المادة — الاسم التجاري</th><th>الكمية</th><th>سعر الوحدة</th><th>المجموع</th><th>المطابقة</th><th></th></tr></thead>`;
+      tbl.innerHTML = `<thead><tr><th>ت</th><th>المادة</th><th>الباركود</th><th>التعبئة</th><th>العدد</th><th>سعر الشراء</th><th>سعر بيع الوحدة الصغرى</th><th>المطابقة</th><th>إجراء</th></tr></thead>`;
       const tbody = document.createElement('tbody');
 
       /* المطابقة تختار بصمت — لا علامات حقول ولا ملاحظات تدقيق */
@@ -1576,6 +2366,7 @@ Return ONLY JSON: {"items":[{"idx":0,"seen":true,"name":"","sci":"","dose_value"
       const inp = (key, attrs) => { const e = h('input', Object.assign({ 'data-f': key }, attrs || {})); return e; };
 
       items.forEach((it, i) => {
+        syncScannerRow(it);
         /* الصنف الموجود: إن لم تقرأ الفاتورة سعراً يُملأ من سعر الشراء الحالي لوحدته — لا صفر في قائمة الشراء */
         const p0 = (!it.forceNew && it.productId) ? findProd(it.productId) : null;
         if (p0 && !(+it.price > 0)) it.price = Math.round(costPerUnit(p0, unitIdxOf(it, p0)) * 100) / 100;
@@ -1583,28 +2374,34 @@ Return ONLY JSON: {"items":[{"idx":0,"seen":true,"name":"","sci":"","dose_value"
         const opts = (u && !D_UNITS.includes(u) ? [u, ...D_UNITS] : D_UNITS)
           .map(x => `<option value="${esc(x)}"${x === u ? ' selected' : ''}>${esc(x)}</option>`).join('');
 
-        /* ★ السطر الرئيسي مكبّر: الاسم والعدد والسعر والمجموع والمطابقة فقط.
-           بقية الحقول والتعبئة خلف السهم — فلا تُحشر خانتان في عرض مليمتر ولا يضيع السطر بين التفاصيل */
         const tr = document.createElement('tr');
         tr.innerHTML = `
           <td class="td-seq">${i + 1}</td>
-          <td style="min-width:250px"><input class="sc-name" data-f="name" dir="ltr" value="${esc(it.name)}"><div class="sc-sum"></div></td>
-          <td style="width:96px"><input class="sc-num" data-f="qty" type="number" min="0" step="1" dir="ltr" value="${it.qty}"></td>
-          <td style="width:126px"><input class="sc-num" data-f="price" type="number" min="0" dir="ltr" value="${it.price}"><div class="sc-hint"></div></td>
-          <td class="td-num td-total">${(it.qty * it.price || it.total).toLocaleString('en-US')}</td>
+          <td class="sc-material"><input class="sc-name" data-f="name" dir="ltr" value="${esc(it.name)}"><div class="sc-sum"></div></td>
+          <td class="sc-barcode"><div class="sc-barcode-box"></div></td>
+          <td class="sc-pack-inline"></td>
+          <td class="sc-qty"><input class="sc-num" data-f="qty" type="number" min="0" step="any" dir="ltr" value="${it.qty}"></td>
+          <td class="sc-price"><input class="sc-num" data-f="price" type="number" min="0" step="any" dir="ltr" value="${it.price}"><div class="sc-hint"></div><div class="sc-line-total td-total">${(it.qty * it.price || it.total).toLocaleString('en-US')}</div></td>
+          <td class="sc-sale"><div class="sc-sale-box"></div></td>
           <td class="td-match"><div class="sc-chips-box"></div></td>
-          <td class="sc-acts"><button class="sc-open" title="تفاصيل المادة والتعبئة">${CHEV}</button><button class="icon-btn del" title="حذف السطر">${TRASH}</button></td>`;
+          <td class="sc-acts"><button class="sc-open" title="تفاصيل المادة">${CHEV}</button><button class="icon-btn del" title="حذف السطر">${TRASH}</button></td>`;
 
         const det = document.createElement('tr');
         det.className = 'sc-det';
-        det.append(h('td', { colSpan: 7 }));
+        det.append(h('td', { colSpan: 9 }));
 
-        const nameEl = tr.querySelector('[data-f=name]'), sumEl = tr.querySelector('.sc-sum');
+        const sumEl = tr.querySelector('.sc-sum');
         const hintEl = tr.querySelector('.sc-hint'), chipsTd = tr.querySelector('.sc-chips-box');
-        const arrow = tr.querySelector('.sc-open'), totalEl = tr.children[4];
+        const barcodeHost = tr.querySelector('.sc-barcode-box'), packHost = tr.querySelector('.sc-pack-inline'), saleHost = tr.querySelector('.sc-sale-box');
+        const detailPackHost = h('div', { class: 'sc-detail-pack' });
+        const detailBarcodeHost = h('div', { class: 'sc-detail-barcodes' });
+        let saleCost = 0;
+        const qtyEl = tr.querySelector('[data-f=qty]'), priceEl = setupMoneyInput(tr.querySelector('[data-f=price]'));
+        const arrow = tr.querySelector('.sc-open'), totalEl = tr.querySelector('.sc-line-total');
 
-        const prod = () => (!it.forceNew && it.productId) ? findProd(it.productId) : null;
-        const drawSum = () => { sumEl.textContent = [lineDose(it), String(it.form || '').trim(), String(it.company || '').trim()].filter(Boolean).join('  •  '); };
+        const prod = () => prodForRow(it);
+        const drawSum = () => { sumEl.textContent = [String(it.sci || '').trim(), lineDose(it), String(it.form || '').trim()].filter(Boolean).join('  •  '); };
+        const drawTotal = () => { totalEl.textContent = (it.qty * it.price || it.total || 0).toLocaleString('en-US'); };
 
         /* ★ خانة السعر ترى سعر المخزن: للموجود يظهر سعر الشراء الحالي للوحدة الكبرى تحت السعر مباشرة،
            ولو لم تقرأ الفاتورة رقماً يُملأ منه — فلا يُستورد صنف بسعر صفر ولا يضيع المتوسط المرجّح */
@@ -1614,9 +2411,10 @@ Return ONLY JSON: {"items":[{"idx":0,"seen":true,"name":"","sci":"","dose_value"
             const ui = unitIdxOf(it, p);
             hintEl.innerHTML = `المخزن: <b>${fmt(Math.round(costPerUnit(p, ui)))}</b> / ${esc(p.units[ui].name)} — والبيع <b>${fmt(Math.round(salePerUnit(p, ui)))}</b>`;
           } else {
-            const bf = baseF(pkUnits(it.pk));
-            hintEl.innerHTML = (+it.price > 0 && bf > 1) ? `الوحدة الصغرى ≈ <b>${fmt(Math.round(it.price / bf))}</b> — والبيع المقترح <b>${fmt(Math.round(it.price / bf * (1 + (+(state.settings.profitPct ?? 30)) / 100)))}</b>`
-              : (+it.price > 0 ? `البيع المقترح ≈ <b>${fmt(Math.round(it.price * (1 + (+(state.settings.profitPct ?? 30)) / 100)))}</b>` : 'سعر الشراء من الفاتورة');
+            const cost = scannerCostBase(it, null);
+            hintEl.innerHTML = cost > 0
+              ? `تكلفة الوحدة الصغرى: <b>${fmt(Math.round(cost))}</b>`
+              : 'سعر الشراء من الفاتورة';
           }
         };
 
@@ -1628,16 +2426,17 @@ Return ONLY JSON: {"items":[{"idx":0,"seen":true,"name":"","sci":"","dose_value"
           const BS = 'flex:none;padding:5px 9px;font-size:11px';
           box.append(h('span', { class: 'badge ' + (m ? 'g' : 'n') }, m ? m.brandName : 'صنف جديد'));
           if (m) {
-            box.append(h('button', { class: 'mini-btn red', style: { cssText: BS }, onclick: () => { it.forceNew = true; it.productId = null; it.manual = false; paintMatch(); paintPack(); drawHint(); }, }, 'ليس هو — أنشئ جديد'));
-            if ((it.alts || []).length > 1) box.append(h('button', { class: 'mini-btn blue', style: { cssText: BS }, onclick: () => openPickProduct(it, () => { paintMatch(); paintPack(); drawHint(); drawFlags(); }) }, 'اختيار آخر'));
+            box.append(h('button', { class: 'mini-btn red', style: { cssText: BS }, onclick: () => {
+              it.forceNew = true; it.productId = null; it.manual = true; it.productPatch = null; it.extraBarcodes = []; it.saleTouched = false; it.barcode = ''; refreshRow();
+            } }, 'ليس هو — أنشئ جديد'));
+            if ((it.alts || []).length > 1) box.append(h('button', { class: 'mini-btn blue', style: { cssText: BS }, onclick: () => openPickProduct(it, refreshRow) }, 'اختيار آخر'));
           } else {
-            box.append(h('button', { class: 'mini-btn blue', style: { cssText: BS }, onclick: () => openPickProduct(it, () => { paintMatch(); paintPack(); drawHint(); drawFlags(); }) }, 'ليس هو — اختر من المخزن'));
+            box.append(h('button', { class: 'mini-btn blue', style: { cssText: BS }, onclick: () => openPickProduct(it, refreshRow) }, 'ليس هو — اختر من المخزن'));
           }
           chipsTd.append(box);
           drawHint(); drawFlags();
         };
 
-        /* ── التفاصيل: حقول المادة + التعبئة (نفس حقول الإدخال السريع، تُكمل السطر في مكانه) ── */
         const flagsBox = h('div', { class: 'sc-flags' });
         const drawFlags = () => {
           flagsBox.innerHTML = '';
@@ -1645,6 +2444,7 @@ Return ONLY JSON: {"items":[{"idx":0,"seen":true,"name":"","sci":"","dose_value"
           if (k) {
             const chip = (lab, v) => (v === null || v === undefined) ? '' : h('i', { class: 'sc-chip ' + (v ? 'ok' : 'no') }, (v ? '✓' : '✕') + lab);
             [chip('الجرعة', k.dose), chip('الشكل', k.form), chip('الشركة', k.company), chip('العلمي', k.sci),
+             k.learned ? h('i', { class: 'sc-chip ok' }, '✓ تعلّم من تصحيح سابق') : '',
              k.special ? h('i', { class: 'sc-chip ok' }, '★ ' + k.special) : ''].filter(Boolean).forEach(c => flagsBox.append(c));
           }
           if (it.conf === 'ask') flagsBox.append(h('i', { class: 'sc-chip warn' }, 'يحتاج اختيارك'));
@@ -1659,65 +2459,297 @@ Return ONLY JSON: {"items":[{"idx":0,"seen":true,"name":"","sci":"","dose_value"
           if (it.packText) flagsBox.append(h('i', { class: 'sc-chip warn' }, 'مطبوع: ' + String(it.packText).slice(0, 46)));
         };
 
-        const packHost = h('div', { class: 'sc-pack' });
-        const paintPack = () => {
+        const paintBarcode = () => {
+          barcodeHost.innerHTML = '';
+          const p = prod();
+          const input = h('input', { class: 'sc-barcode-input', dir: 'ltr', autocomplete: 'off', placeholder: 'أدخل الباركود' });
+          const note = h('div', { class: 'sc-field-note' });
+          const more = h('button', { type: 'button', class: 'sc-barcode-more', title: 'إدارة الباركودات المتعددة', 'aria-label': 'إدارة الباركودات' }, '＋');
+          input.value = scannerBarcodeList(it)[0] || '';
+          const draw = () => {
+            const codes = scannerBarcodeList(it);
+            if (p) scannerSetBarcodeList(it, [input.value.trim(), ...codes.slice(1)]);
+            else it.barcode = input.value.trim();
+            const all = scannerBarcodeList(it);
+            const bad = all.find(code => scannerBarcodeConflict(it, code, items));
+            note.textContent = p ? (all.length ? 'قابل للتعديل' : 'أدخل باركوداً') : (bad ? 'مستخدم لصنف آخر' : (all.length > 1 ? `${all.length} باركودات` : ''));
+            note.classList.toggle('bad', !!bad);
+            input.classList.toggle('bad', !!bad);
+          };
+          input.addEventListener('input', draw);
+          more.addEventListener('click', () => {
+            setOpen(true);
+            requestAnimationFrame(() => detailBarcodeHost.querySelector('.sc-barcode-add')?.focus());
+          });
+          barcodeHost.append(input, h('div', { class: 'sc-barcode-foot' }, note, more));
+          draw();
+        };
+
+        let salePriceEl = null, salePctEl = null, saleNoteEl = null;
+        const refreshSaleFields = () => {
+          const p = prod();
+          saleCost = scannerCostBase(it, p);
+          it.salePct = scannerPct(saleCost, it.saleBase);
+          if (salePriceEl) salePriceEl.value = it.saleBase;
+          if (salePctEl) {
+            salePctEl.value = it.salePct;
+            salePctEl.disabled = !(saleCost > 0);
+          }
+          if (saleNoteEl) saleNoteEl.textContent = saleCost > 0
+            ? (it.saleTouched ? 'سعر معدّل يدوياً' : `تكلفة الوحدة الصغرى ${fmt(Math.round(saleCost))}`)
+            : 'أدخل سعر الشراء أولاً';
+        };
+        const paintSale = () => {
+          saleHost.innerHTML = '';
+          salePriceEl = moneyInput({ class: 'sc-sale-price', min: '0', dir: 'ltr', 'aria-label': 'سعر بيع الوحدة الصغرى' });
+          salePctEl = h('input', { class: 'sc-sale-pct', type: 'number', step: 'any', dir: 'ltr', 'aria-label': 'نسبة الربح' });
+          saleNoteEl = h('div', { class: 'sc-field-note' });
+          salePriceEl.addEventListener('input', () => {
+            it.saleTouched = true;
+            it.saleBase = Math.max(0, +salePriceEl.value || 0);
+            syncScannerRow(it);
+            refreshSaleFields();
+          });
+          salePctEl.addEventListener('input', () => {
+            if (!(saleCost > 0)) return;
+            it.saleTouched = true;
+            it.saleBase = Math.round(saleCost * (1 + Math.max(0, +salePctEl.value || 0) / 100) * 100) / 100;
+            syncScannerRow(it);
+            refreshSaleFields();
+          });
+          saleHost.append(salePriceEl,
+            h('div', { class: 'sc-sale-percent-row' }, h('span', {}, 'نسبة الربح'),
+              h('label', { class: 'sc-sale-percent' }, salePctEl, h('span', {}, '%'))), saleNoteEl);
+          refreshSaleFields();
+        };
+
+        const paintPackInline = () => {
+          document.querySelectorAll('.sc-unit-menu.show').forEach(el => el.classList.remove('show'));
           packHost.innerHTML = '';
           const p = prod();
+          const round4 = v => Math.round(v * 10000) / 10000;
           if (p) {
-            const us = p.units || [];
-            const ui = unitIdxOf(it, p);
-            packHost.append(h('div', { class: 'pk-t' }, 'التعبئة وسعر البيع كما في المخزن — لا تُعدَّل هنا (تعديلها من صفحة الصنف)'));
-            packHost.append(h('div', { class: 'sc-pv' }, us.length > 1
-              ? us.map((x, k) => k === us.length - 1 ? x.name : `${x.name} = ${x.perNext || 1} × ${us[k + 1].name}`).join('  ←  ') + `  (${fmt(baseF(us))} وحدة صغرى)`
-              : 'وحدة واحدة: ' + (us[0] && us[0].name || 'قطعة')));
-            const row = h('div', { class: 'sc-pk' });
-            if (us.length > 1) row.append(f('العدد محسوب بوحدة', (() => {
-              const s = h('select', {}, us.map((x, k) => h('option', { value: k, selected: k === ui }, x.name)));
-              s.addEventListener('change', () => {
-                it.unitIdx = Math.max(0, Math.min(us.length - 1, +s.value || 0));
-                it.price = Math.round(costPerUnit(p, it.unitIdx) * 100) / 100;
-                tr.querySelector('[data-f=price]').value = it.price;
-                totalEl.textContent = (it.qty * it.price || 0).toLocaleString('en-US');
-                drawHint();
+            const rp = scannerRowProduct(it, p);
+            const us = scannerRowUnits(it, p);
+            const ui = scannerUnitIdxOf(it, p);
+            packHost.append(h('div', { class: 'sc-pack-static' }, us.length > 1
+              ? us.map((x, k) => k === us.length - 1 ? x.name : `${x.name} = ${x.perNext || 1} × ${us[k + 1].name}`).join(' ← ')
+              : us[0].name));
+            if (us.length > 1) {
+              const select = h('select', { class: 'sc-pack-select', 'aria-label': 'وحدة العدد في الفاتورة' },
+                us.map((x, k) => h('option', { value: k, selected: k === ui }, x.name)));
+              select.addEventListener('change', () => {
+                const oldUi = scannerUnitIdxOf(it, p), nextUi = Math.max(0, Math.min(us.length - 1, +select.value || 0));
+                const oldFactor = unitFactor(rp, oldUi), nextFactor = unitFactor(rp, nextUi);
+                if (oldFactor > 0 && nextFactor > 0) {
+                  it.qty = round4((+it.qty || 0) * oldFactor / nextFactor);
+                  it.price = (+it.price > 0)
+                    ? round4((+it.price || 0) * nextFactor / oldFactor)
+                    : Math.round(costPerUnit(rp, nextUi) * 100) / 100;
+                  qtyEl.value = it.qty; priceEl.value = it.price;
+                }
+                it.unitIdx = nextUi;
+                syncScannerRow(it); refreshSaleFields(); drawTotal(); drawHint();
+                if (it.open) paintDetailPack();
               });
-              return s;
-            })()));
-            row.append(f('شراء الوحدة الكبرى', h('div', { class: 'sc-pv' }, fmt(Math.round(+p.purchasePriceTop || 0)))));
-            row.append(f('بيع الوحدة الصغرى', h('div', { class: 'sc-pv' }, fmt(Math.round(+p.salePriceBase || 0)))));
-            row.append(f('المخزون الحالي', h('div', { class: 'sc-pv' }, fmt(p.stockBase || 0))));
-            row.append(f('إكسباير المخزن', h('div', { class: 'sc-pv' }, p.expiry || '—')));
-            packHost.append(row);
-            /* ★ جهاز السوائل: العلبة 25/45/50 قطعة وسعرها مكتوب للعلبة — تُقسَّم على القطع ويُستورد بالقطعة.
-               المجموع لا يتغيّر، والخيار متاح للمستخدم إن كانت فاتورته تكتب سعر القطعة لا العلبة */
-            if (it.splitPack && +it.pieces > 1 && us.length === 1) {
-              const on = it.split !== false;
-              const cb = h('input', { type: 'checkbox' }); cb.checked = on;
-              cb.addEventListener('change', () => { it.split = cb.checked; paintPack(); drawHint(); });
-              packHost.append(h('label', { class: 'sc-split', style: { cursor: 'pointer' } }, cb,
-                `يُستورد بالقطعة: ${fmt(it.price)} ÷ ${it.pieces} = ${fmt(Math.round((+it.price || 0) / it.pieces))} للقطعة، والعدد ${it.qty} علبة → ${fmt(it.qty * it.pieces)} قطعة — والمجموع ${fmt(it.qty * it.price)} كما هو.`));
+              packHost.append(select);
             }
-          } else {
-            it.pk = it.pk || { uBig: '', nMid: '', uMid: '', nSmall: '', uSmall: 'قطعة', sale: '' };
-            const pk = it.pk;
-            const num2 = s => { const v = pkUnits(pk); const bf = baseF(v); const sp = +pk.sale || 0;
-              s.textContent = bf > 1 ? `الوحدة الصغرى = ${fmt(Math.round((+it.price || 0) / bf))} — ${sp > 0 ? 'بيعك: ' + fmt(sp) : 'البيع المقترح: ' + fmt(Math.round((+it.price || 0) / bf * (1 + (+(state.settings.profitPct ?? 30)) / 100)))}`
-                : (sp > 0 ? 'بيعك: ' + fmt(sp) : 'اترك البيع ليحسبه النظام من نسبة الربح'); };
-            const stat = h('div', { class: 'sc-note' });
-            const txt = (key, ph) => { const e = inp(key, { placeholder: ph, dir: 'auto' }); e.value = pk[key] || '';
-              e.addEventListener('input', () => { pk[key] = e.value; num2(stat); drawHint(); }); return e; };
-            const nmb = (key, lab, ph) => { const e = inp(key, { type: 'number', min: '0', step: '1', dir: 'ltr', placeholder: ph || '' }); e.value = pk[key] || '';
-              e.addEventListener('input', () => { pk[key] = e.value; num2(stat); drawHint(); }); return f(lab, e); };
-            const row = h('div', { class: 'sc-pk' },
-              f('الوحدة الكبرى', txt('uBig', 'كرتون / علبة')),
-              nmb('nMid', 'كم فيها؟', '10'),
-              f('وحدة وسطى (اختياري)', txt('uMid', 'شريط')),
-              nmb('nSmall', 'كم بالصغرى؟', '10'),
-              f('الوحدة الصغرى', txt('uSmall', 'قطعة')),
-              nmb('sale', 'بيع الوحدة الصغرى'));
-            packHost.append(h('div', { class: 'pk-t' }, 'التعبئة والأسعار — لصنف جديد (مثل الإدخال السريع)'), row, stat,
-              h('div', { class: 'sc-note' }, 'اتركها فارغة = قطعة واحدة. املأها ليُبنى الصنف بتعبئته الحقيقية: سعر الفاتورة يُعدّ للوحدة الكبرى، وسعر البيع يُحسب للوحدة الصغرى.'));
-            num2(stat);
+            const edit = h('button', { type: 'button', class: 'sc-pack-edit', title: 'تعديل تعبئة الصنف' }, 'تعديل التعبئة');
+            edit.addEventListener('click', () => {
+              setOpen(true);
+              requestAnimationFrame(() => detailPackHost.querySelector('[data-product-unit-factor]')?.focus());
+            });
+            packHost.append(edit);
+            if (it.splitPack && +it.pieces > 1 && us.length === 1) {
+              const cb = h('input', { type: 'checkbox', class: 'sc-split-check' }); cb.checked = it.split !== false;
+              cb.addEventListener('change', () => { it.split = cb.checked; drawHint(); });
+              packHost.append(h('label', { class: 'sc-split-inline' }, cb, `علبة ${it.pieces} قطعة`));
+            }
+            return;
           }
+          const pk = scannerPk(it);
+          const box = h('div', { class: 'sc-pack-builder', 'data-pack-mode': it.packMode || 'piece' });
+          const names = [...new Set([...(state.settings.unitNames || []), 'قطعة', 'شريط', 'باكيت', 'علبة', 'كرتون', pk.uBig, pk.uMid, pk.uSmall].filter(Boolean))];
+          const factor = h('div', { class: 'sc-field-note sc-pack-factor' });
+          const drawFactor = () => { factor.textContent = baseF(scannerUnits(it)) > 1 ? `الوحدة الكبرى = ${baseF(scannerUnits(it))} قطعة` : 'وحدة واحدة'; };
+          const changed = () => {
+            it.packMode = pk.uMid ? 'packet' : (pk.uBig ? 'strip' : 'piece');
+            box.dataset.packMode = it.packMode;
+            syncScannerRow(it); refreshSaleFields(); drawFactor(); drawHint();
+            if (it.open) paintDetailPack();
+          };
+          const unit = (key, value, label) => {
+            const combo = scannerUnitCombo(value, label, name => { pk[key] = name; changed(); }, names);
+            combo.querySelector('input').dataset.packUnit = key;
+            return combo;
+          };
+          const count = (key, label) => {
+            const input = h('input', { class: 'sc-pack-num', type: 'number', min: '1', step: '1', dir: 'ltr', value: pk[key] || 10, 'aria-label': label, 'data-pack-count': key });
+            input.addEventListener('input', () => { pk[key] = Math.max(1, pkInt(input.value)); changed(); });
+            return input;
+          };
+          const line = (...kids) => box.append(h('div', { class: 'sc-pack-line' }, ...kids));
+          const word = text => h('span', { class: 'sc-pack-word' }, text);
+          if (pk.uBig) {
+            line(unit('uBig', pk.uBig, 'الوحدة الكبرى'), word('فيه'), count('nMid', 'عدد الوحدات الأصغر'));
+            if (pk.uMid) line(unit('uMid', pk.uMid, 'الوحدة الوسطى'), word('فيه'), count('nSmall', 'عدد الوحدات الأصغر'));
+            line(word('الصغرى'), unit('uSmall', pk.uSmall || 'قطعة', 'الوحدة الصغرى'));
+          } else {
+            line(h('span', { class: 'sc-pack-single' }, pk.uSmall || 'قطعة'));
+          }
+          box.append(factor);
+          const actions = h('div', { class: 'sc-pack-actions' });
+          const action = (key, label, title) => {
+            const button = h('button', { type: 'button', class: 'sc-pack-action', 'data-pack-action': key, title }, label);
+            button.addEventListener('click', () => {
+              if (key === 'dropMid') {
+                pk.nMid = Math.max(1, pkInt(pk.nMid)) * Math.max(1, pkInt(pk.nSmall));
+                pk.uBig = 'باكيت'; pk.uSmall = 'شريط'; pk.uMid = ''; pk.nSmall = ''; it.packMode = 'strip';
+                syncScannerRow(it);
+              } else setScannerPackMode(it, key);
+              paintPackInline(); refreshSaleFields(); drawHint();
+              if (it.open) paintDetailPack();
+            });
+            return button;
+          };
+          if (!pk.uBig) actions.append(action('strip', '＋ إضافة تعبئة', 'إضافة شريط أو وحدة كبرى'));
+          else if (!pk.uMid) actions.append(action('packet', '＋ مستوى ثالث', 'إضافة باكيت أو مستوى وسطي'), action('piece', 'حذف التعبئة', 'الرجوع إلى قطعة واحدة'));
+          else actions.append(action('dropMid', 'حذف الوسطى', 'دمج عدد الوسطى في الكبرى'), action('piece', 'حذف التعبئة', 'الرجوع إلى قطعة واحدة'));
+          box.append(actions);
+          packHost.append(box);
+          drawFactor();
+        };
+
+        const paintDetailBarcodes = () => {
+          detailBarcodeHost.innerHTML = '';
+          const p = prod();
+          const list = h('div', { class: 'sc-barcode-list' });
+          const error = h('div', { class: 'sc-field-note sc-barcode-error' });
+          const drawList = () => {
+            list.innerHTML = '';
+            scannerBarcodeList(it).forEach((code, index) => {
+              const remove = h('button', { type: 'button', class: 'sc-barcode-remove', title: 'حذف الباركود', 'aria-label': `حذف ${code}` }, '×');
+              remove.addEventListener('click', () => {
+                const next = scannerBarcodeList(it).filter((_, k) => k !== index);
+                scannerSetBarcodeList(it, next);
+                paintBarcode(); paintDetailBarcodes();
+              });
+              list.append(h('span', { class: 'sc-barcode-tag' },
+                h('span', { class: 'sc-barcode-primary' }, index === 0 ? 'أساسي • ' : ''), code, remove));
+            });
+            if (!scannerBarcodeList(it).length) list.append(h('span', { class: 'sc-note' }, 'لا يوجد باركود بعد'));
+          };
+          const input = h('input', { class: 'sc-barcode-add', dir: 'ltr', autocomplete: 'off', placeholder: 'أضف باركوداً آخر' });
+          const add = h('button', { type: 'button', class: 'sc-barcode-add-btn' }, 'إضافة');
+          const addCode = () => {
+            const code = input.value.trim();
+            if (!code) return;
+            const current = scannerBarcodeList(it);
+            if (current.some(b => b.toLowerCase() === code.toLowerCase())) {
+              error.textContent = 'هذا الباركود موجود في القائمة نفسها'; error.classList.add('bad'); return;
+            }
+            if (scannerBarcodeConflict(it, code, items)) {
+              error.textContent = 'هذا الباركود مستخدم لصنف آخر أو في سطر آخر'; error.classList.add('bad'); return;
+            }
+            scannerSetBarcodeList(it, [...current, code]);
+            input.value = ''; error.textContent = ''; error.classList.remove('bad');
+            paintBarcode(); drawList();
+          };
+          add.addEventListener('click', addCode);
+          input.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); addCode(); } });
+          input.addEventListener('input', () => { error.textContent = ''; error.classList.remove('bad'); });
+          detailBarcodeHost.append(h('div', { class: 'pk-t' }, 'باركودات الصنف'),
+            h('div', { class: 'sc-note' }, p ? 'الأول أساسي، ويمكن إضافة عدة باركودات. تُحفظ التعديلات عند حفظ قائمة الشراء.' : 'الأول أساسي، ويمكن إضافة عدة باركودات للصنف الجديد.'),
+            list, h('div', { class: 'sc-barcode-add-row' }, input, add), error);
+          drawList();
+        };
+
+        const paintDetailPack = () => {
+          document.querySelectorAll('.sc-unit-menu.show').forEach(el => el.classList.remove('show'));
+          detailPackHost.innerHTML = '';
+          const p = prod();
+          if (p) {
+            const clean = units => units.slice(0, 3).map((u, i, all) => ({
+              name: String(u.name || '').trim() || (i === all.length - 1 ? 'قطعة' : 'وحدة'),
+              perNext: i === all.length - 1 ? 1 : Math.max(1, pkInt(u.perNext))
+            }));
+            const current = clean(scannerRowUnits(it, p));
+            const box = h('div', { class: 'sc-pack-builder sc-product-pack', 'data-pack-mode': current.length === 1 ? 'piece' : current.length === 2 ? 'strip' : 'packet' });
+            const factorNote = h('div', { class: 'sc-field-note sc-pack-factor', 'data-product-pack-factor-note': '' });
+            const names = [...new Set([...(state.settings.unitNames || []), 'قطعة', 'شريط', 'باكيت', 'علبة', 'كرتون', ...current.map(u => u.name)].filter(Boolean))];
+            const drawFactor = () => {
+              const n = baseF(scannerRowUnits(it, p));
+              factorNote.textContent = n > 1 ? `الوحدة الكبرى = ${n} قطعة` : 'وحدة واحدة';
+            };
+            const commit = (nextRaw, preserveSelection = false) => {
+              const oldUnits = clean(scannerRowUnits(it, p));
+              const oldUi = scannerUnitIdxOf(it, p), oldName = oldUnits[oldUi]?.name;
+              const next = clean(nextRaw);
+              let nextUi = Math.min(oldUi, Math.max(0, next.length - 1));
+              if (!preserveSelection) {
+                const same = next.findIndex(u => u.name === oldName);
+                if (same >= 0) nextUi = same;
+              }
+              const oldFactor = unitFactor({ units: oldUnits }, oldUi);
+              const nextFactor = unitFactor({ units: next }, nextUi);
+              if (!preserveSelection && oldName && next[nextUi]?.name !== oldName && oldFactor > 0 && nextFactor > 0) {
+                it.qty = Math.round((+it.qty || 0) * oldFactor / nextFactor * 10000) / 10000;
+                it.price = +it.price > 0
+                  ? Math.round((+it.price || 0) * nextFactor / oldFactor * 10000) / 10000
+                  : Math.round(costPerUnit(p, p.units.length - 1) * nextFactor * 100) / 100;
+              }
+              it.productPatch = { ...(it.productPatch || {}), units: next };
+              it.unitIdx = nextUi;
+              qtyEl.value = it.qty; priceEl.value = it.price;
+              syncScannerRow(it); paintPackInline(); refreshSaleFields(); drawTotal(); drawHint(); drawFactor();
+            };
+            const line = (...kids) => box.append(h('div', { class: 'sc-pack-line' }, ...kids));
+            const word = text => h('span', { class: 'sc-pack-word' }, text);
+            current.slice(0, -1).forEach((u, index) => {
+              const name = scannerUnitCombo(u.name, 'اسم الوحدة', value => {
+                const next = clean(scannerRowUnits(it, p)); next[index].name = value;
+                commit(next, true);
+              }, names);
+              name.querySelector('input').dataset.productUnitName = index;
+              const count = h('input', { class: 'sc-pack-num', type: 'number', min: '1', step: '1', dir: 'ltr', value: u.perNext, 'aria-label': 'عدد الوحدات الأصغر', 'data-product-unit-factor': index });
+              count.addEventListener('input', () => {
+                const next = clean(scannerRowUnits(it, p)); next[index].perNext = Math.max(1, pkInt(count.value));
+                commit(next, true);
+              });
+              line(name, word('فيه'), count);
+            });
+            line(word('الصغرى'), h('span', { class: 'sc-pack-single' }, current[current.length - 1].name));
+            box.append(factorNote);
+            const actions = h('div', { class: 'sc-pack-actions' });
+            const action = (key, label, title) => {
+              const button = h('button', { type: 'button', class: 'sc-pack-action', 'data-product-pack-action': key, title }, label);
+              button.addEventListener('click', () => {
+                const now = clean(scannerRowUnits(it, p)), small = now[now.length - 1];
+                if (key === 'add') commit([{ name: 'باكيت', perNext: 10 }, small]);
+                else if (key === 'addMid') commit([{ name: 'كرتون', perNext: 10 }, { name: 'باكيت', perNext: 10 }, small]);
+                else if (key === 'dropMid') commit([{ ...now[0], perNext: now[0].perNext * now[1].perNext }, small]);
+                else if (key === 'piece') commit([small]);
+                paintDetailPack();
+              });
+              return button;
+            };
+            if (current.length === 1) actions.append(action('add', '＋ إضافة تعبئة', 'إضافة شريط أو وحدة كبرى'));
+            else if (current.length === 2) actions.append(action('addMid', '＋ مستوى ثالث', 'إضافة باكيت أو مستوى وسطي'), action('piece', 'حذف التعبئة', 'الرجوع إلى قطعة واحدة'));
+            else actions.append(action('dropMid', 'حذف الوسطى', 'دمج عدد الوسطى في الكبرى'), action('piece', 'حذف التعبئة', 'الرجوع إلى قطعة واحدة'));
+            box.append(actions);
+            detailPackHost.append(h('div', { class: 'pk-t' }, 'تعديل تعبئة المخزن'),
+              h('div', { class: 'sc-note' }, 'التعديل مؤقت ويُحفظ عند حفظ قائمة الشراء. الوحدة الصغرى ثابتة لأن رصيد المخزن محسوب بها.'),
+              box, h('div', { class: 'sc-note' }, `المخزون ${fmt(p.stockBase || 0)} • إكسباير ${p.expiry || '—'} • سعر الوحدة المختارة محسوب من الفاتورة`));
+            drawFactor();
+          } else {
+            detailPackHost.append(h('div', { class: 'sc-note' }, `التعبئة الجديدة: ${scannerUnits(it).map(x => x.name).join(' ← ')} • سعر الشراء للوحدة الكبرى وسعر البيع للوحدة الصغرى.`));
+          }
+        };
+
+        const refreshRow = () => {
+          syncScannerRow(it);
+          paintBarcode(); paintPackInline(); paintSale(); paintMatch();
+          if (it.open) { paintDetailBarcodes(); paintDetailPack(); }
         };
 
         const mk = (key, attrs, val) => { const e = inp(key, attrs); if (val != null) e.value = val; return e; };
@@ -1730,11 +2762,11 @@ Return ONLY JSON: {"items":[{"idx":0,"seen":true,"name":"","sci":"","dose_value"
           f('الإكسباير', mk('expiry', { dir: 'ltr', placeholder: 'YYYY-MM' }, normExpiry(it.expiry) || it.expiry || '')),
           f('الشركة', mk('company', {}, it.company || '')),
           f('بونص (عدد مجاني)', mk('bonusQty', { type: 'number', min: '0', step: '1', dir: 'ltr' }, +it.bonusQty || 0)),
-          flagsBox, packHost);
+          flagsBox, detailBarcodeHost, detailPackHost);
         det.children[0].append(dGrid);
 
         /* السهم: يفتح التفاصيل ويغلقها، والحالة محفوظة في السطر فلا تُفقد عند إعادة الرسم */
-        const setOpen = on => { it.open = on; arrow.classList.toggle('on', on); det.classList.toggle('on', on); if (on) paintPack(); };
+        const setOpen = on => { it.open = on; arrow.classList.toggle('on', on); det.classList.toggle('on', on); if (on) { paintDetailBarcodes(); paintDetailPack(); } };
         arrow.onclick = () => setOpen(!it.open);
         if (it.open) setOpen(true);
 
@@ -1742,18 +2774,18 @@ Return ONLY JSON: {"items":[{"idx":0,"seen":true,"name":"","sci":"","dose_value"
           const el = e2.target, fkey = el.dataset.f;
           if (!fkey) return;
           if (fkey === 'qty' || fkey === 'price' || fkey === 'bonusQty') it[fkey] = Math.max(0, +el.value || 0);
-          else if (pkKey(fkey)) it.pk[fkey] = el.value;
           else it[fkey] = el.value;
           if (fkey === 'doseV') it.doseV = String(el.value).replace(/[^\d.]/g, '');
           if (fkey === 'doseU') it.doseU = String(el.value).trim();
           if (fkey === 'doseV' || fkey === 'doseU') it.dose = String(it.doseV || '') + String(it.doseU || '');
-          totalEl.textContent = (it.qty * it.price || it.total).toLocaleString('en-US');
-          if (fkey === 'price') drawHint();
+          drawTotal();
+          if (fkey === 'price') { syncScannerRow(it); refreshSaleFields(); drawHint(); }
           drawSum();
           /* إعادة مطابقة حيّة عند كل تغيير في الاسم/الشركة/الجرعة/الشكل — إلا بقرار المستخدم */
           if ((fkey === 'name' || fkey === 'company' || fkey === 'doseV' || fkey === 'doseU' || fkey === 'form') && !it.forceNew && !it.manual) {
+            it.audited = false; it.audit = null;
             it.company = resolveCompany(it.company);
-            autoLink(it); paintMatch(); if (it.open) paintPack();
+            autoLink(it); refreshRow();
           }
         };
         tr.addEventListener('input', onIn);
@@ -1761,27 +2793,49 @@ Return ONLY JSON: {"items":[{"idx":0,"seen":true,"name":"","sci":"","dose_value"
 
         tr.querySelector('.icon-btn').onclick = () => { items.splice(i, 1); drawTable(imgUrl); };
         tbody.append(tr, det);
-        drawSum(); paintMatch();
+        drawSum(); paintBarcode(); paintPackInline(); paintSale(); paintMatch();
       });
       tbl.append(tbody);
+      const tableWrap = h('div', { class: 'sc-table-wrap' }, tbl);
 
       const foot = document.createElement('div');
       foot.style.cssText = 'display:flex;gap:10px;align-items:center;flex-wrap:wrap';
-      const img = document.createElement('img');
-      img.className = 'scan-preview'; img.src = imgUrl; img.style.maxHeight = '120px';
+      const previewBox = document.createElement('div');
+      previewBox.style.cssText = 'display:flex;gap:8px;align-items:center;flex-wrap:wrap';
+      previews.forEach((url, i) => {
+        const box = h('div', { style: { textAlign: 'center' } },
+          h('img', { class: 'scan-preview', src: url, style: { maxHeight: '120px', maxWidth: '210px' } }),
+          h('div', { style: { fontSize: '11px', fontWeight: 800, color: 'var(--muted)' } }, previews.length > 1 ? `صفحة ${i + 1}` : 'صورة القائمة'));
+        previewBox.append(box);
+      });
       const importBtn = document.createElement('button');
       importBtn.className = 'btn g big';
       importBtn.innerHTML = 'استيراد إلى قائمة الشراء';
       importBtn.onclick = async () => {
+        const tabId = rootEl.closest('.tab-pane')?.dataset.tab;
+        const tab = (typeof tabs !== 'undefined' ? tabs : []).find(t => t.id === tabId);
+        await ActionHistory.perform('استيراد فاتورة إلى الشراء', tab, async () => {
         /* ★ الاستيراد كله في حماية: كان أي خطأ في منتصفه يترك الزر «جارٍ التجهيز…» إلى الأبد
            ويُبقي نصف المواد منشأة بلا قائمة — الآن يرجع الزر ويُقال أين توقّف */
         const back = importBtn.innerHTML;
         importBtn.disabled = true; importBtn.innerHTML = 'جارٍ التجهيز…';
         try {
           for (const it of items) {
-            /* ★ الصنف الموجود لا يُنشَأ ولا يُعدَّل: الكمية ومتوسط التكلفة يحدثان في «حفظ قائمة الشراء» وحدها */
+            const codes = scannerBarcodeList(it);
+            if (prodForRow(it) && !codes.length) throw new Error('الصنف المطابق يحتاج باركوداً واحداً على الأقل');
+            const bad = codes.find(code => scannerBarcodeConflict(it, code, items));
+            if (bad) throw new Error(`الباركود «${bad}» مستخدم لصنف آخر أو مكرر في القائمة`);
+            it.barcode = codes[0] || '';
+          }
+          for (const it of items) {
+            /* ★ تعديل الصنف الموجود يبقى مؤقتاً حتى يُحفظ سجل الشراء */
             let p = (!it.forceNew && it.productId) ? findProd(it.productId) : null;
-            if (!p && !it.forceNew && !it.manual) p = autoLink(it);
+            /* ★ بلا إعادة مطابقة ضبابية عند الاستيراد: سطر جديد لا يُعتبر نفس صنفٍ أنشأته
+               هذه القائمة إلا بتطابق الاسم المكتوب 100% — وإلا «كولد فلو» يضيع داخل «اخضر» */
+            if (!p && !it.forceNew && !it.manual) {
+              const twin = items.find(o => o !== it && o.productId && sameLine(o, it));
+              p = twin ? findProd(twin.productId) : null;
+            }
             if (!p) { p = await createProduct(it); if (!p || !p.id) throw new Error(`تعذّر إنشاء «${it.name || 'السطر'}»`); }
             it.productId = p.id;
           }
@@ -1792,31 +2846,44 @@ Return ONLY JSON: {"items":[{"idx":0,"seen":true,"name":"","sci":"","dose_value"
           const rows = items.map(it => {
             const p = findProd(it.productId);
             if (!p) return it;
-            const ui = unitIdxOf(it, p);
-            const pcs = (it.splitPack && it.split !== false && +it.pieces > 1 && (p.units || []).length === 1) ? +it.pieces : 0;
-            if (!pcs) return Object.assign({}, it, { unitIdx: ui });
-            return Object.assign({}, it, { unitIdx: p.units.length - 1,
+            const ui = scannerUnitIdxOf(it, p);
+            const pcs = (it.splitPack && it.split !== false && +it.pieces > 1 && scannerRowUnits(it, p).length === 1) ? +it.pieces : 0;
+            const saleOverride = it.saleTouched ? Math.max(0, +it.saleBase || 0) : null;
+            if (!pcs) return Object.assign({}, it, { unitIdx: ui, saleOverride, scanEvidence: scanEvidenceOf(it) });
+            return Object.assign({}, it, { unitIdx: scannerRowUnits(it, p).length - 1, saleOverride, scanEvidence: scanEvidenceOf(it),
               price: Math.round((+it.price || 0) / pcs * 100) / 100, qty: (+it.qty || 0) * pcs });
           });
-          onImport(rows, { image: lastImage, supplier, listNum, bonusLots: chosen });
+          await onImport(rows, { image: lastImage, images: lastImages.slice(), supplier, listNum, invoiceTs, invoiceTimeKnown, bonusLots: chosen,
+            previousDebt, currentDebt, previousDebtRaw, currentDebtRaw, debtEvidence,
+            debtEvidenceRef: debtEvidenceRef ? JSON.parse(JSON.stringify(debtEvidenceRef)) : null, debtManual });
+          await Promise.all(items.filter(it => +it.qty > 0 && it.productId).map(async it => {
+            const p = findProd(it.productId);
+            if (!p) return;
+            try { await rememberAlias(it, p, it.manual ? 'manual' : 'import', false); } catch (_) {}
+          }));
         } catch (e) {
           toast('توقّف الاستيراد: ' + String((e && e.message) || 'خطأ').slice(0, 140), 'r');
         } finally {
           importBtn.disabled = false; importBtn.innerHTML = back;
         }
+        });
       };
       const newBtn = document.createElement('button');
       newBtn.className = 'btn n';
       newBtn.textContent = 'فاتورة أخرى';
-      newBtn.onclick = () => { items = []; supplier = ''; listNum = ''; lastImage = ''; stage.innerHTML = ''; fileInp.value = ''; };
+      newBtn.onclick = () => { items = []; supplier = ''; listNum = ''; rawReads = []; lastImage = ''; lastImages = [];
+        resetDebt();
+        stage.innerHTML = ''; fileInp.value = ''; };
       const paper = document.createElement('span');
       paper.className = 'sc-paper';
-      paper.textContent = lastImage ? 'صورة هذه القائمة تُلزم نسخة القائمة الورقية — تُحفظ مع القائمة وتُرفع للسحابة' : '';
+      paper.textContent = lastImages.length > 1
+        ? 'صورتا هذه القائمة تُلزمان نسخة القائمة الورقية — تُحفظان مع القائمة وترتفعان للسحابة'
+        : lastImage ? 'صورة هذه القائمة تُلزم نسخة القائمة الورقية — تُحفظ مع القائمة وتُرفع للسحابة' : '';
       const sp = document.createElement('span');
-      foot.append(importBtn, newBtn, sp, paper, img);
+      foot.append(importBtn, newBtn, sp, paper, previewBox);
       sp.style.flex = 1;
 
-      wrap.append(head, headRow, tbl, foot);
+      wrap.append(head, headRow, tableWrap, foot);
       stage.append(wrap);
     }
 
@@ -1829,6 +2896,7 @@ Return ONLY JSON: {"items":[{"idx":0,"seen":true,"name":"","sci":"","dose_value"
       const chip = (lab, v) => (v === null || v === undefined) ? '' : `<i class="sc-chip ${v ? 'ok' : 'no'}">${v ? '✓' : '✕'}${lab}</i>`;
       const card = (p, mk, sc) => h('div', { class: 'inv-mini', onclick: () => {
           it.productId = p.id; it.forceNew = false; it.manual = true; it.conf = 'hi';
+          it.productPatch = null; it.extraBarcodes = []; it.saleTouched = false; it.unitIdx = null;
           m.close(); onDone();
           toast(`رُبط بـ «${p.brandName}»`);
         } },
@@ -1844,7 +2912,7 @@ Return ONLY JSON: {"items":[{"idx":0,"seen":true,"name":"","sci":"","dose_value"
         if (!rows.length) { list.append(h('div', { class: 'empty-note' }, 'لا نتائج — اكتب جزءاً من الاسم أو من الاسم العلمي')); return; }
         rows.forEach(o => list.append(card(o.p, o.marks, live ? 0 : o.score)));
       };
-      inp.addEventListener('input', () => draw(true));
+      bindProductSearch(inp, () => draw(true));
       const m = openModal({ title: `اختيار الصنف الموجود — «${it.name || ''}${it.dose ? ' ' + it.dose : ''}»`, icon: 'search', body: h('div', {},
         h('div', { class: 'f-hint', style: { marginBottom: '8px' } }, 'المرشّحات مرتّبة بالتحليل الكامل للمخزن: الاسم التجاري ثم العلمي فالجرعة والشكل والشركة وسعر المذخر — اختر الأنسب بلمسة واحدة'),
         inp, list) });
@@ -1936,7 +3004,6 @@ Return ONLY JSON: {"items":[{"idx":0,"seen":true,"name":"","sci":"","dose_value"
     provSel.value = String(cfg.secProv || '');
 
     const opt = (v, t, sel) => { const o = h('option', { value: v }, t); if (v === sel) o.selected = true; return o; };
-    /* الخيار المجاني وحده في القوائم؛ المدفوع لا يظهر إلا إن كان هو المختار أصلاً فلا يُفقد */
     const fillSel = (sel, names, pid, want, autoLabel) => {
       sel.innerHTML = '';
       const free = names.filter(n => isFreeModel(pid, n));
@@ -1945,12 +3012,20 @@ Return ONLY JSON: {"items":[{"idx":0,"seen":true,"name":"","sci":"","dose_value"
       if (want && !free.includes(want)) sel.append(opt(want, want + '  (محفوظ)', want));
       return free.length;
     };
+    const fillGemini = (sel, names, want) => {
+      sel.innerHTML = '';
+      const chosen = names.includes(want) ? want : '';
+      sel.append(opt('', 'تلقائي — الأسرع المتاح أولاً', chosen));
+      names.forEach(n => sel.append(opt(n, n, chosen)));
+      if (want && !names.includes(want) && GEM_IMG(want)) sel.append(opt(want, want + '  (محفوظ — غير موجود الآن)', chosen));
+    };
     /* مجموعة مفاتيح مزوّد داخل قائمة القارئ الثاني */
     const keyRows = (pid, host) => {
       const now = Date.now();
       AIHub.overview(pid).forEach(k => {
         const st = k.disabled ? h('i', { class: 'sk-chip na' }, 'معطّل')
           : k.bad ? h('i', { class: 'sk-chip bad' }, 'مرفوض: ' + k.bad)
+          : k.noCredits ? h('i', { class: 'sk-chip bad' }, 'بلا رصيد لدى المزوّد')
           : k.until > now ? h('i', { class: 'sk-chip warn' }, 'مستهلك حتى ' + skTime(k.until))
           : h('i', { class: 'sk-chip ok' }, 'جاهز');
         host.append(h('div', { class: 'sk-row' },
@@ -1993,7 +3068,7 @@ Return ONLY JSON: {"items":[{"idx":0,"seen":true,"name":"","sci":"","dose_value"
     async function models() {
       const gk = (await entries('gemini'))[0];
       const gn = await modelNames('gemini', gk && gk.key);
-      fillSel(gemSel, gn, 'gemini', String(cfg.geminiModel || '').trim(), 'تلقائي — المجاني أولاً');
+      fillGemini(gemSel, gn, String(cfg.geminiModel || '').trim());
       const pid = String(cfg.secProv || '').trim() || SEC_PIDS.find(p => ready(p)) || 'xai';
       const sk = (await entries(pid))[0];
       const sn = await modelNames(pid, sk && sk.key);
@@ -2057,7 +3132,7 @@ Return ONLY JSON: {"items":[{"idx":0,"seen":true,"name":"","sci":"","dose_value"
     wrap.append(
       h('div', { class: 'sk-card' }, h('div', { class: 'sk-h' }, 'حالة المفاتيح'), status),
       addCard('gemini', 'مفاتيح Gemini — القارئ والكاتب الأساسي', 'الماسح يمرّ على كل المفاتيح حتى ينجح واحد؛ والمفتاح الذي يقرأ فعلاً يُمسح عنه وسم الرفض تلقائياً. المفاتيح مشتركة مع مركز الذكاء الاصطناعي ومزامَنة لكل الأجهزة وتبقى محفوظة محلياً.'),
-      addCard('xai', 'مفاتيح القارئ الثاني (Grok أو Groq أو Pixtral أو OpenRouter)', 'القارئ الثاني يقرأ نفس الصورة في نفس اللحظة، والخلاف بين القارئَين يُحسم بالأغلبية لا بالتخمين. أي مزوّد من مفاتيحك يقرأ الصور يصلح له، والمفتاح المعطّل أو المكتموم يُتخطّى وحده.'),
+      addCard('', 'مفاتيح القارئ الثاني (Grok أو Groq أو Pixtral أو OpenRouter)', 'يتعرّف الماسح على نوع المفتاح تلقائياً ويحفظه عند مزوّده الصحيح. القارئ الثاني يقرأ نفس الصورة في نفس اللحظة، والخلاف بين القارئَين يُحسم بالأغلبية لا بالتخمين. أي مزوّد من مفاتيحك يقرأ الصور يصلح له، والمفتاح المعطّل أو المكتموم يُتخطّى وحده.'),
       h('div', { class: 'sk-card' },
         h('div', { class: 'sk-h' }, 'النماذج — المجانية والمفتوحة فقط'),
         h('div', { class: 'sk-grid' },
@@ -2075,6 +3150,44 @@ Return ONLY JSON: {"items":[{"idx":0,"seen":true,"name":"","sci":"","dose_value"
     refresh();
   }
 
+  async function restoreMeta(rows) {
+    if (!rows || typeof rows !== 'object') return;
+    const saved = {};
+    const has = key => Object.prototype.hasOwnProperty.call(rows, key);
+    if (has('scanAliases')) saved.scanAliases = rows.scanAliases;
+    if (aliasCloudLoad) await aliasCloudLoad.catch(() => {});
+    await aliasChain.catch(() => {});
+    const previous = aliases.slice();
+    if (has('scanCfg')) {
+      const defaults = { geminiModel: '', grokKey: '', grokModel: '', secProv: '', dual: true, verify: true };
+      Object.assign(cfg, defaults);
+      if (rows.scanCfg) Object.keys(cfg).forEach(k => { if (rows.scanCfg[k] !== undefined && rows.scanCfg[k] !== null) cfg[k] = rows.scanCfg[k]; });
+      cfgLoaded = true;
+      clearMutes();
+    }
+    if (has('scanAliases')) {
+      const row = saved.scanAliases;
+      aliases = row && Array.isArray(row.entries) ? row.entries.map(cleanAlias).filter(Boolean).sort(aliasSort).slice(0, 2000) : [];
+      aliasLocalLoad = Promise.resolve(aliases);
+      aliasCloudDone = true;
+      if (typeof Sync !== 'undefined' && Sync && typeof Sync.pushScanAlias === 'function') {
+        const now = Date.now(), jobs = [];
+        aliases.forEach(e => jobs.push(Sync.pushScanAlias({ ...e, deletedAt: 0 })));
+        previous.forEach(e => {
+          if (aliases.some(n => n.key === e.key)) return;
+          jobs.push(Sync.pushScanAlias({ ...e, productId: '', updatedAt: now, deletedAt: now, uses: 0 }));
+        });
+        await Promise.all(jobs);
+      }
+    }
+  }
+
+  async function readMemory() {
+    const rec = await DB.get('meta', 'scanReads');
+    return rec && Array.isArray(rec.reads) ? rec.reads : [];
+  }
+
     return { mount, usableModels: async k => orderModels(await listModels(k)), normExpiry, resolveCompany, prepImage, autoLink,
-      cfg: () => cfg, loadCfg, saveCfg, listModels, listGrokModels, geminiChoices, grokChoices, chatModels, entries, secEntries, renderKeysPanel };
+      cfg: () => cfg, loadCfg, loadAliases, ensureAliasesLoaded, mergeAliases, rememberAlias, aliasKey, aliasNewer, saveCfg, listModels, listGrokModels, geminiChoices, grokChoices, chatModels, entries, secEntries, renderKeysPanel,
+      capture: () => mounted && mounted.capture(), restore: saved => mounted && mounted.restore(saved), restoreMeta, readMemory };
 })();

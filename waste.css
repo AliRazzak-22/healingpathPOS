@@ -2,7 +2,7 @@
    التلف والإكسباير — تنسيق تبويب waste.js فقط
    كل القواعد محصورة في أصناف wx- الجديدة + شارة nav-count.amber
    لا تلمس أي عنصر في style.css ولا glass.css ولا تغيّر التخطيط.
-   النهاري والليلي: عبر متغيّرات الألوان المشتركة. الزجاجي: قواعد مسبوقة بـ html[data-theme="glass"] بلا !important.
+   النهاري: عبر متغيّرات الألوان المشتركة. الزجاجي: قواعد مسبوقة بـ html[data-theme="glass"] بلا !important.
    ═══════════════════════════════════════════════════════════════ */
 
 /* ─────────── الهيكل العام ─────────── */
@@ -26,8 +26,8 @@
 .wx-tbl{border:1px solid var(--line);border-radius:var(--radius-sm);flex:none;min-height:0;overflow:auto}
 /* الرئيسية: الجدول يُعرض كاملاً وتمر الصفحة فقط | الإكسباير والسجل: الجدول يتمرر داخل لوحه والأسفل ثابت */
 .wx-body[data-view="dash"] .wx-tbl{max-height:none}
-.wx-body[data-view="expiry"] .wx-scroll{overflow:hidden}
-.wx-body[data-view="expiry"] .wx-scroll>.wx-panel{flex:1;min-height:0}
+.wx-body[data-view="expiry"] .wx-expiry-page{overflow-y:auto}
+.wx-body[data-view="expiry"] .wx-expiry-page>.wx-cart-panel{flex:none;min-height:auto}
 .wx-body[data-view="expiry"] .wx-tbl{max-height:none;flex:1}
 .wx-row-act{display:flex;gap:6px;flex-wrap:wrap}
 .wx-act{padding:7px 13px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink-2);
@@ -131,6 +131,54 @@
   color:var(--ink-2);font-size:16px;font-weight:900;display:flex;align-items:center;justify-content:center;transition:all var(--tr)}
 .wx-step:hover{border-color:var(--green-soft);background:var(--green-ghost);color:var(--green)}
 
+/* ─────────── سلّة تخريج الإكسباير ─────────── */
+.wx-cart-panel{padding:12px}
+.wx-cart-list{display:flex;flex-direction:column;gap:10px;min-width:0}
+.wx-cart-row{display:grid;grid-template-columns:minmax(220px,1.1fr) minmax(300px,1.2fr) minmax(240px,1fr) auto;
+  gap:14px;align-items:center;padding:14px;border:1.5px solid var(--line);border-radius:16px;background:var(--bg);transition:border var(--tr),background var(--tr)}
+.wx-cart-row.short{border-color:var(--red-soft);background:var(--red-ghost)}
+.wx-cart-main{display:flex;align-items:flex-start;gap:10px;min-width:0}
+.wx-cart-seq{width:28px;height:28px;flex:none;display:flex;align-items:center;justify-content:center;border-radius:9px;
+  background:var(--white);border:1px solid var(--line);color:var(--muted);font-size:12px;font-weight:900}
+.wx-cart-id{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px}
+.wx-cart-name{display:flex;align-items:center;gap:7px;flex-wrap:wrap;min-width:0}
+.wx-cart-name b{font-size:14.5px;font-weight:900;color:var(--ink);overflow-wrap:anywhere}
+.wx-cart-id>small{font-size:11.5px;font-weight:800;color:var(--muted);line-height:1.65}
+.wx-cart-badges{display:flex;gap:6px;flex-wrap:wrap;margin-top:2px}
+.wx-cart-controls{display:grid;grid-template-columns:minmax(105px,.7fr) minmax(190px,1.3fr);gap:10px;align-items:end;min-width:0}
+.wx-cart-controls select,.wx-cart-controls input[type="number"]{width:100%;min-width:0;border:1.5px solid var(--line);
+  border-radius:10px;padding:8px 9px;font-size:12.5px;font-weight:900;background:var(--white);color:var(--ink-2);outline:none;transition:all var(--tr)}
+.wx-cart-controls select:focus,.wx-cart-controls input[type="number"]:focus{border-color:var(--green);box-shadow:0 0 0 4px var(--green-soft)}
+.wx-cart-qty .wx-qty{flex-wrap:wrap}
+.wx-cart-qty .wx-qty input[type="number"]{width:82px;flex:1 1 82px}
+.wx-cart-qty .wx-act{padding:7px 9px}
+.wx-cart-result{min-width:0;display:flex;flex-direction:column;gap:8px}
+.wx-cart-result .wx-warnline{padding:8px 10px;font-size:11.5px;line-height:1.7}
+.wx-cart-meta{display:flex;gap:6px 13px;flex-wrap:wrap;color:var(--muted);font-size:11.5px;font-weight:800;line-height:1.7}
+.wx-cart-meta b{color:var(--ink);font-variant-numeric:tabular-nums}
+.wx-cart-cost{padding-top:7px;border-top:1px dashed var(--line);color:var(--muted);font-size:12px;font-weight:800}
+.wx-cart-cost b{color:var(--red);font-size:13px}
+.wx-cart-actions{display:flex;align-items:center;gap:7px}
+.wx-cart-alert{flex:none;display:flex;align-items:flex-start;gap:10px;padding:12px 14px;border-radius:14px;
+  background:var(--red-soft);border:1px solid var(--red-soft);color:var(--red);font-size:12.5px;font-weight:800;line-height:1.8}
+.wx-cart-alert>span{display:flex;flex:none;margin-top:2px}
+.wx-cart-alert svg{width:19px;height:19px}
+.wx-cart-alert b{display:block;font-size:13px;font-weight:900}
+.wx-cart-foot{position:sticky;bottom:0;z-index:6}
+.wx-short-row td{background:var(--red-ghost)}
+html[data-theme="glass"] .wx-cart-row{background:rgba(255,255,255,.42);border:1.5px solid var(--g-border)}
+html[data-theme="glass"] .wx-cart-row.short{background:rgba(166,69,47,.1);border-color:rgba(166,69,47,.34)}
+html[data-theme="glass"] .wx-cart-seq{background:rgba(255,255,255,.56);border:1px solid var(--g-border);color:var(--g-muted)}
+html[data-theme="glass"] .wx-cart-name b,html[data-theme="glass"] .wx-cart-meta b{color:var(--g-ink)}
+html[data-theme="glass"] .wx-cart-id>small,html[data-theme="glass"] .wx-cart-meta,html[data-theme="glass"] .wx-cart-cost{color:var(--g-muted)}
+html[data-theme="glass"] .wx-cart-cost b{color:var(--g-red)}
+html[data-theme="glass"] .wx-cart-controls select,html[data-theme="glass"] .wx-cart-controls input[type="number"]{
+  background:rgba(255,255,255,.56);border:1.5px solid var(--g-border);color:var(--g-ink)}
+html[data-theme="glass"] .wx-cart-controls select:focus,html[data-theme="glass"] .wx-cart-controls input[type="number"]:focus{
+  border-color:rgba(107,74,50,.55);box-shadow:0 0 0 4px rgba(255,250,242,.45)}
+html[data-theme="glass"] .wx-cart-alert{background:rgba(166,69,47,.14);border-color:rgba(166,69,47,.34);color:var(--g-red)}
+html[data-theme="glass"] .wx-short-row td{background:rgba(166,69,47,.1)}
+
 /* ─────────── نموذج تسجيل التلف ─────────── */
 .wx-form{gap:13px}
 .wx-form-row{display:flex;gap:14px;flex-wrap:wrap}
@@ -158,18 +206,12 @@
 .wx-log .filter-bar input[type="month"]{border:1.5px solid var(--line);border-radius:10px;padding:7px 10px;
   font-weight:800;font-size:13px;outline:none;background:var(--white);color:var(--ink-2);transition:border var(--tr)}
 .wx-log .filter-bar input[type="month"]:focus{border-color:var(--green)}
-html[data-theme="dark"] .wx-log .filter-bar input[type="month"]{color-scheme:dark}
 .wx-log-panel{flex:1;min-height:0;overflow:hidden}
 .wx-log-panel .wx-tbl{max-height:none;flex:1;border:none}
 .wx-log-panel .empty-note{margin:auto}
 
 /* ─────────── شارة التبويب الكهرمانية (عدد الصلاحيات القريبة) ─────────── */
 .nav-count.amber{background:#fef3c7;color:#b45309}
-html[data-theme="dark"] .nav-count.amber{background:#42310e;color:#fbbf24}
-html[data-theme="dark"] .wx-bar.e{background:linear-gradient(180deg,#fbbf24,#b45309)}
-html[data-theme="dark"] .wx-dot.e{background:#fbbf24}
-html[data-theme="dark"] .wx-top-track i{background:linear-gradient(90deg,#fbbf24,var(--red))}
-html[data-theme="dark"] .wx-sugs{background:rgba(21,31,48,.97)}
 
 /* ─────────── الوضع الزجاجي ─────────── */
 html[data-theme="glass"] .wx-panel,
@@ -231,9 +273,14 @@ html[data-theme="glass"] .wx-off td{color:var(--g-faint)}
 
 /* ─────────── الشاشات الضيقة ─────────── */
 @media (max-width:1240px){
-  .wx-grid,html[data-theme="glass"] .wx-grid,html[data-theme="dark"] .wx-grid{grid-template-columns:minmax(0,1fr)}
+  .wx-grid,html[data-theme="glass"] .wx-grid{grid-template-columns:minmax(0,1fr)}
   .wx-side{flex-direction:row;flex-wrap:wrap}
   .wx-side>.wx-panel{flex:1;min-width:280px}
+}
+@media (max-width:1180px){
+  .wx-cart-row{grid-template-columns:minmax(220px,1fr) minmax(300px,1.2fr)}
+  .wx-cart-result{grid-column:1/-1}
+  .wx-cart-actions{grid-column:2;justify-content:flex-end}
 }
 @media (max-width:760px){
   .wx-cards{gap:9px}
@@ -243,6 +290,10 @@ html[data-theme="glass"] .wx-off td{color:var(--g-faint)}
   .wx-bar{width:11px}
   .wx-top-val{width:104px}
   .wx-form-row{gap:10px}
+  .wx-cart-row{display:flex;flex-direction:column;align-items:stretch;padding:12px}
+  .wx-cart-controls{grid-template-columns:minmax(100px,.7fr) minmax(180px,1.3fr)}
+  .wx-cart-actions{justify-content:flex-start}
+  .wx-cart-foot{position:static}
 }
 
 /* نافذة الدفعات (تعديل الإكسباير وتقسيم العدد) */
@@ -260,7 +311,6 @@ html[data-theme="glass"] .wx-off td{color:var(--g-faint)}
 .wx-batch .wx-tbl{max-height:min(42vh,400px)}
 .wx-batch-row.on{background:var(--green-ghost);box-shadow:inset 0 0 0 1.5px var(--green-soft)}
 .wx-batch-row.on td{color:var(--ink)}
-html[data-theme="dark"] .wx-batch input[type="month"]{color-scheme:dark}
 html[data-theme="glass"] .wx-batch-head{border-bottom:1px solid var(--g-hair)}
 html[data-theme="glass"] .wx-batch-name b{color:var(--g-ink)}
 html[data-theme="glass"] .wx-batch-name small,html[data-theme="glass"] .wx-batch-tgt{color:var(--g-muted)}

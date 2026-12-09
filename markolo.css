@@ -1,0 +1,120 @@
+#markolo-panel{--mk-accent:var(--green);--mk-soft:var(--green-soft);position:fixed;inset:5vh 8vw;z-index:850;display:flex;flex-direction:column;overflow:hidden;direction:rtl;color:var(--ink);background:var(--white);border:1px solid var(--line-2);border-radius:26px;box-shadow:0 30px 100px rgba(15,23,42,.26);font-family:inherit;isolation:isolate}
+#markolo-panel.mk-docked{inset:auto auto 18px 18px;width:min(430px,calc(100vw - 24px));height:min(760px,calc(100vh - 36px));border-radius:22px}
+#markolo-panel .mk-head{display:flex;align-items:center;gap:13px;padding:19px 24px;border-bottom:1px solid var(--line);flex:none;background:linear-gradient(115deg,var(--white),var(--bg))}
+#markolo-panel .mk-emblem,.mk-settings-card .mk-emblem{display:grid;place-items:center;flex:none;width:46px;height:46px;border-radius:16px;background:var(--mk-soft,var(--green-soft));color:var(--mk-accent,var(--green));border:1px solid color-mix(in srgb,var(--green) 20%,transparent)}
+#markolo-panel .mk-emblem svg,.mk-settings-card .mk-emblem svg{width:29px;height:29px}
+#markolo-panel .mk-title{flex:1;min-width:0}
+#markolo-panel .mk-title h2{font-size:21px;font-weight:900;line-height:1.45;margin:0}
+#markolo-panel .mk-title p{font-size:11px;color:var(--muted);margin:2px 0 0}
+#markolo-panel .mk-tools{display:flex;gap:5px;align-items:center}
+#markolo-panel button{font-family:inherit;cursor:pointer;transition:background .16s,border-color .16s,transform .16s}
+#markolo-panel button:disabled{cursor:not-allowed;opacity:.48}
+#markolo-panel button:focus-visible{outline:3px solid var(--blue);outline-offset:3px}
+#markolo-panel .mk-icon{width:33px;height:33px;display:grid;place-items:center;border:1px solid transparent;border-radius:10px;background:transparent;color:var(--muted);flex:none}
+#markolo-panel .mk-icon:hover{background:var(--bg);border-color:var(--line);color:var(--ink)}
+#markolo-panel .mk-icon svg{width:19px;height:19px}
+#markolo-panel .mk-icon[aria-pressed="true"]{background:var(--mk-soft);color:var(--mk-accent)}
+#markolo-panel .mk-tone{width:auto;min-width:34px;padding:0 7px;font-size:10px;font-weight:800}
+#markolo-panel .mk-messages{flex:1;min-height:0;overflow-y:auto;padding:24px max(24px,calc((100% - 780px)/2));scroll-behavior:smooth;overscroll-behavior:contain}
+#markolo-panel .mk-welcome{display:flex;flex-direction:column;justify-content:center;align-items:center;min-height:100%;text-align:center;padding:12px 0 28px;gap:15px}
+#markolo-panel .mk-welcome .mk-emblem{width:74px;height:74px;border-radius:25px;box-shadow:0 8px 30px color-mix(in srgb,var(--green) 12%,transparent)}
+#markolo-panel .mk-welcome .mk-emblem svg{width:45px;height:45px}
+#markolo-panel .mk-eyebrow{font-size:11px;letter-spacing:3px;font-weight:800;color:var(--mk-accent)}
+#markolo-panel .mk-welcome h3{font-size:clamp(22px,3vw,34px);font-weight:900;line-height:1.7;margin:0}
+#markolo-panel .mk-welcome p{max-width:520px;margin:0;color:var(--muted);font-size:13px;line-height:1.9}
+#markolo-panel .mk-suggestions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;width:100%;max-width:640px;margin-top:12px}
+#markolo-panel .mk-suggestion{padding:15px 17px;text-align:right;border:1px solid var(--line);border-radius:16px;background:var(--bg);color:var(--ink);display:flex;align-items:flex-start;gap:11px;font-size:12px;line-height:1.9}
+#markolo-panel .mk-suggestion:hover{border-color:var(--mk-accent);background:var(--white);transform:translateY(-2px)}
+#markolo-panel .mk-suggestion svg{width:20px;height:20px;flex:none;margin-top:3px;color:var(--mk-accent)}
+#markolo-panel .mk-suggestion strong{display:block;font-size:13px}
+#markolo-panel .mk-suggestion span{color:var(--muted)}
+#markolo-panel .mk-message{display:flex;flex-direction:column;align-items:flex-start;gap:6px;margin:0 0 24px;animation:mk-arrive .2s ease-out}
+#markolo-panel .mk-speaker{font-size:10px;color:var(--muted);font-weight:800;display:flex;align-items:center;gap:7px}
+#markolo-panel .mk-message-body{white-space:pre-wrap;overflow-wrap:anywhere;line-height:2;font-size:14px;max-width:100%;user-select:text}
+#markolo-panel .mk-message[data-role="user"]{align-items:flex-end}
+#markolo-panel .mk-message[data-role="user"] .mk-message-body{background:var(--bg);border:1px solid var(--line);border-radius:17px 17px 4px 17px;padding:11px 17px;max-width:90%}
+#markolo-panel .mk-message[data-role="system"] .mk-message-body{font-size:12px;color:var(--muted);padding:10px 13px;border-inline-start:3px solid var(--mk-accent);background:var(--bg);border-radius:8px;width:100%}
+#markolo-panel .mk-message[data-error="true"] .mk-message-body{border-inline-start:3px solid var(--red);background:var(--red-ghost);color:var(--red);padding:12px 15px;border-radius:10px}
+#markolo-panel .mk-choice-list{display:flex;flex-direction:column;gap:7px;width:100%;margin-top:8px}
+#markolo-panel .mk-choice{display:flex;align-items:center;justify-content:space-between;gap:9px;text-align:right;border:1px solid var(--line);border-radius:12px;background:var(--white);color:var(--ink);padding:11px 14px;line-height:1.8;font-size:13px;white-space:pre-wrap}
+#markolo-panel .mk-choice:hover{border-color:var(--mk-accent);background:var(--mk-soft)}
+#markolo-panel .mk-choice small{color:var(--muted);font-size:11px;display:block}
+#markolo-panel .mk-plan{width:100%;border:1px solid var(--line);border-radius:15px;padding:15px;background:var(--bg);margin-top:8px;white-space:pre-wrap;line-height:1.9;font-size:13px}
+#markolo-panel .mk-plan-title{font-size:12px;font-weight:900;color:var(--mk-accent);margin-bottom:8px}
+#markolo-panel .mk-plan-actions{display:flex;gap:8px;margin-top:13px;flex-wrap:wrap}
+#markolo-panel .mk-button{display:inline-flex;align-items:center;justify-content:center;gap:7px;padding:10px 16px;border-radius:11px;border:1px solid var(--line);background:var(--white);color:var(--ink);font-size:12px;font-weight:800}
+#markolo-panel .mk-button.mk-primary{background:var(--mk-accent);color:#fff;border-color:var(--mk-accent)}
+#markolo-panel .mk-status{display:flex;align-items:center;gap:8px;padding:0 24px;min-height:29px;font-size:11px;color:var(--muted);flex:none}
+#markolo-panel .mk-status[data-busy="true"]::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--mk-accent);animation:mk-pulse 1s ease-in-out infinite;flex:none}
+#markolo-panel .mk-compose-wrap{padding:8px 24px 17px;flex:none;background:var(--white)}
+#markolo-panel .mk-composer{max-width:780px;margin:auto;display:flex;align-items:flex-end;gap:8px;padding:10px;border:1px solid var(--line-2);border-radius:19px;background:var(--bg);box-shadow:0 3px 14px rgba(15,23,42,.035)}
+#markolo-panel .mk-composer:focus-within{border-color:var(--mk-accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--green) 9%,transparent)}
+#markolo-panel .mk-input{border:0;background:transparent;color:var(--ink);resize:none;flex:1;min-width:0;min-height:43px;max-height:128px;padding:9px 5px;font-family:inherit;font-size:13px;line-height:1.9;outline:0}
+#markolo-panel .mk-input::placeholder{color:var(--muted)}
+#markolo-panel .mk-send{display:grid;place-items:center;width:41px;height:41px;border-radius:13px;background:var(--mk-accent);color:white;border:0;flex:none}
+#markolo-panel .mk-send svg{width:21px;height:21px}
+#markolo-panel .mk-mic{width:41px;height:41px;border:1px solid var(--line);border-radius:13px;background:var(--white);color:var(--muted);display:grid;place-items:center;flex:none}
+#markolo-panel .mk-mic svg{width:21px;height:21px}
+#markolo-panel .mk-mic[data-recording="true"]{background:var(--red-soft);color:var(--red);border-color:var(--red)}
+#markolo-panel .mk-footnote{max-width:780px;margin:8px auto 0;text-align:center;font-size:10px;color:var(--muted);line-height:1.7}
+#markolo-panel.mk-docked .mk-head{padding:13px 15px;gap:9px}
+#markolo-panel.mk-docked .mk-title h2{font-size:18px}
+#markolo-panel.mk-docked .mk-title p{font-size:10px}
+#markolo-panel.mk-docked .mk-messages{padding:18px}
+#markolo-panel.mk-docked .mk-compose-wrap{padding:6px 13px 12px}
+#markolo-panel.mk-docked .mk-suggestions{grid-template-columns:1fr}
+#markolo-panel.mk-docked .mk-welcome{justify-content:flex-start;padding:5px 0 15px}
+#markolo-panel.mk-docked .mk-welcome h3{font-size:24px}
+#markolo-panel.mk-docked .mk-message-body{font-size:13px}
+.mk-settings-card{display:flex;align-items:center;gap:17px;padding:22px;border:1px solid var(--line);border-radius:20px;background:linear-gradient(115deg,var(--white),var(--green-ghost));color:var(--ink);width:100%;text-align:right;font-family:inherit;cursor:pointer}
+.mk-settings-card .mk-settings-copy{flex:1;min-width:0}
+.mk-settings-card strong{font-size:20px;display:block;margin-bottom:5px}
+.mk-settings-card p{font-size:12px;line-height:1.9;color:var(--muted);margin:0}
+.mk-settings-card .mk-settings-go{background:var(--green);color:white;padding:10px 17px;border-radius:12px;font-weight:800;white-space:nowrap;font-size:12px}
+.mk-settings-card:focus-visible{outline:3px solid var(--blue);outline-offset:4px}
+html[data-theme="glass"] #markolo-panel{--mk-accent:#735434;--mk-soft:#efe3d2;background:rgba(253,248,238,.96);border-color:rgba(149,114,74,.4);backdrop-filter:blur(24px);color:#38291e}
+html[data-theme="glass"] #markolo-panel .mk-head,html[data-theme="glass"] #markolo-panel .mk-compose-wrap{background:rgba(250,243,230,.92)}
+html[data-theme="glass"] #markolo-panel .mk-composer,html[data-theme="glass"] #markolo-panel .mk-plan,html[data-theme="glass"] #markolo-panel .mk-suggestion,html[data-theme="glass"] #markolo-panel .mk-message[data-role="user"] .mk-message-body{background:rgba(244,233,215,.75)}
+html[data-theme="glass"] #markolo-panel .mk-choice,html[data-theme="glass"] #markolo-panel .mk-mic{background:#fcf8f0}
+@keyframes mk-arrive{from{opacity:0;transform:translateY(5px)}to{opacity:1;transform:translateY(0)}}
+@keyframes mk-pulse{50%{opacity:.35}}
+@media(max-width:850px){#markolo-panel{inset:12px;border-radius:20px}#markolo-panel .mk-head{padding:14px 16px}#markolo-panel .mk-messages{padding:20px}#markolo-panel .mk-compose-wrap{padding:7px 16px 13px}.mk-settings-card{flex-wrap:wrap}.mk-settings-card .mk-settings-go{margin-inline-start:63px}}
+@media(max-width:520px){#markolo-panel,#markolo-panel.mk-docked{inset:6px;width:auto;height:auto;border-radius:17px}#markolo-panel .mk-head{gap:8px;padding:12px}#markolo-panel .mk-head .mk-emblem{width:36px;height:36px;border-radius:12px}#markolo-panel .mk-title h2{font-size:18px}#markolo-panel .mk-title p{font-size:9px}#markolo-panel .mk-icon{width:29px;height:29px}#markolo-panel .mk-messages{padding:15px}#markolo-panel .mk-suggestions{grid-template-columns:1fr}#markolo-panel .mk-compose-wrap{padding:5px 10px 11px}#markolo-panel .mk-welcome h3{font-size:23px}}
+@media(prefers-reduced-motion:reduce){#markolo-panel *,#markolo-panel *::before{animation:none;transition:none;scroll-behavior:auto}}
+#markolo-panel.mk-teaching{visibility:hidden;pointer-events:none}
+#markolo-panel .mk-library-launch{display:flex;align-items:center;justify-content:center;gap:12px;flex-wrap:wrap;padding:14px 20px;width:100%;max-width:640px;border:1px solid color-mix(in srgb,var(--mk-accent) 35%,var(--line));border-radius:15px;background:var(--mk-soft);color:var(--mk-accent);font-weight:800;font-size:13px}
+#markolo-panel .mk-library-launch svg{width:22px;height:22px}
+#markolo-panel .mk-library-launch span:last-child{font-size:10px;font-weight:500}
+#markolo-panel .mk-lessons{padding:20px 0;animation:mk-arrive .2s ease-out}
+#markolo-panel .mk-lessons h3{font-size:21px;margin:0 0 7px}
+#markolo-panel .mk-lessons>p{font-size:12px;line-height:1.9;color:var(--muted);margin:0 0 18px}
+#markolo-panel .mk-lesson-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+#markolo-panel .mk-lesson{display:grid;grid-template-columns:28px 1fr;gap:5px 9px;text-align:right;border:1px solid var(--line);border-radius:15px;padding:15px;background:var(--bg);color:var(--ink);line-height:1.8}
+#markolo-panel .mk-lesson:hover{border-color:var(--mk-accent);background:var(--mk-soft)}
+#markolo-panel .mk-lesson>span:first-child{grid-row:span 2;color:var(--mk-accent)}
+#markolo-panel .mk-lesson svg{width:22px;height:22px}
+#markolo-panel .mk-lesson strong{font-size:13px}
+#markolo-panel .mk-lesson>span:last-child{font-size:11px;color:var(--muted)}
+#markolo-panel .mk-message[data-speaking="true"] .mk-speaker::after{content:'يتكلم';color:var(--mk-accent);font-size:10px}
+#markolo-panel .mk-message[data-speaking="loading"] .mk-message-body{color:var(--muted);font-size:12px}
+#markolo-panel.mk-docked .mk-lesson-grid{grid-template-columns:1fr}
+@media(max-width:520px){#markolo-panel .mk-lesson-grid{grid-template-columns:1fr}#markolo-panel .mk-tools{gap:2px}#markolo-panel .mk-head .mk-emblem{display:none}}
+@media print{#markolo-panel,.mk-settings-card{display:none}}
+/* The name-listener has to look armed from across the counter, not merely pressed. */
+#markolo-panel .mk-wake{position:relative}
+#markolo-panel .mk-wake[data-wake="true"]{background:var(--mk-soft);border-color:color-mix(in srgb,var(--green) 34%,transparent);color:var(--mk-accent)}
+#markolo-panel .mk-wake[data-wake="true"]::after{content:"";position:absolute;inset:-4px;border-radius:14px;border:1px solid color-mix(in srgb,var(--green) 48%,transparent);animation:mk-wake-ring 2.4s ease-out infinite;pointer-events:none}
+@keyframes mk-wake-ring{0%{opacity:.7;transform:scale(.84)}70%{opacity:0;transform:scale(1.18)}100%{opacity:0;transform:scale(1.18)}}
+.mk-switches{display:grid;gap:10px;margin-top:14px}
+.mk-switch{display:flex;align-items:flex-start;gap:14px;padding:15px 17px;border:1px solid var(--line);border-radius:16px;background:linear-gradient(115deg,var(--white),var(--green-ghost));color:var(--ink);font-family:inherit;cursor:pointer;transition:border-color .18s ease,transform .18s ease}
+.mk-switch:hover{border-color:color-mix(in srgb,var(--green) 45%,var(--line));transform:translateY(-1px)}
+.mk-switch-copy{flex:1;min-width:0}
+.mk-switch strong{display:block;font-size:14px;margin-bottom:3px}
+.mk-switch p{font-size:11.5px;line-height:1.85;color:var(--muted);margin:0}
+.mk-switch input{appearance:none;-webkit-appearance:none;flex:none;width:44px;height:25px;margin:2px 0 0;border-radius:999px;border:1px solid var(--line-2);background:var(--bg);position:relative;cursor:pointer;transition:background .2s ease,border-color .2s ease}
+.mk-switch input::after{content:"";position:absolute;top:2px;inset-inline-start:2px;width:19px;height:19px;border-radius:50%;background:var(--white);box-shadow:0 1px 4px rgba(15,23,42,.22);transition:inset-inline-start .2s cubic-bezier(.34,1.4,.64,1)}
+.mk-switch input:checked{background:var(--green);border-color:var(--green)}
+.mk-switch input:checked::after{inset-inline-start:21px}
+.mk-switch input:focus-visible{outline:3px solid var(--blue);outline-offset:3px}
+html[data-theme="glass"] .mk-switch{background:rgba(253,248,238,.72);border-color:rgba(149,114,74,.3)}
+@media(prefers-reduced-motion:reduce){#markolo-panel .mk-wake[data-wake="true"]::after{animation:none}#markolo-panel .mk-switch,.mk-switch input,.mk-switch input::after{transition:none}}

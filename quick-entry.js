@@ -20,14 +20,14 @@ window.QuickEntry = (() => {
 
   /* أي النماذج تقرأ الصور فعلاً (deepseek نصي فقط فلا يدخل القائمة) */
   const VISION = {
-    gemini: n => /^gemini-/.test(n) && !/(embedding|tts|live|robotics|computer|aqa|image-|gemma)/.test(n),
+    gemini: n => /^gemini-/i.test(n) && !/(embedding|tts|transcribe|audio|speech|native-audio|live|robotics|computer|aqa|image|imagen|gemma|veo|lyria|learnlm|custom|tuned)/i.test(n),
     anthropic: n => /^claude-/.test(n),
     openai: n => /^(gpt-4o|gpt-4\.1|gpt-5|gpt-4-)/.test(n) && !/(audio|realtime|transcribe|image|instruct|-all)/.test(n),
-    xai: n => /^grok-/.test(n) && !/(imagine|video)/.test(n),
+    xai: n => /^grok-/i.test(n) && !/(imagine|video|audio)/i.test(n),
     groq: n => /(llama-4|vision)/.test(n),
     mistral: n => /(pixtral|vision)/.test(n),
     perplexity: n => /sonar/.test(n),
-    openrouter: n => /(vision|multimodal|llama-4|gpt-4o|gpt-4\.1|claude|gemini|pixtral)/.test(n),
+    openrouter: n => !/(embedding|tts|transcribe|audio|speech|image|gemma|veo|lyria)/i.test(n) && /(vision|multimodal|llama-4|gpt-4o|gpt-4\.1|claude|gemini|pixtral)/i.test(n),
   };
 
   const FORM_MAP = { tab: 'Tab', tabs: 'Tab', tablet: 'Tab', tablets: 'Tab', cap: 'Cap', caps: 'Cap', capsule: 'Cap', capsules: 'Cap',
@@ -105,8 +105,6 @@ window.QuickEntry = (() => {
 .qe-pack .qe-fact{font-size:11.5px;color:var(--muted);line-height:1.5;margin-top:2px}
 .qe-pack .qe-btns{gap:4px}
 .qe-pack .qe-mini{font-size:10.5px;padding:2px 7px}
-html[data-theme="dark"] .qe-tbl thead th{background:linear-gradient(180deg,#1b3a2c,#162032)}
-html[data-theme="dark"] .qe-tbl tbody tr:nth-child(even) td{background:#121b2b}
 .qe-in{width:100%;min-height:34px;border:1.5px solid var(--line);border-radius:10px;padding:5px 7px;font-weight:800;font-size:13.5px;background:var(--white);outline:none;transition:border var(--tr),box-shadow var(--tr)}
 .qe-in:hover{border-color:var(--line-2)}
 .qe-in:focus{border-color:var(--blue);box-shadow:0 0 0 3px var(--blue-soft)}
@@ -163,10 +161,6 @@ select.qe-in{padding:4px 5px}
 .qe-li{border:1px solid var(--line);border-radius:12px;padding:9px 12px;font-weight:800;cursor:pointer;text-align:right}
 .qe-li:hover{border-color:var(--green);background:var(--green-ghost)}
 .qe-li small{display:block;color:var(--muted);font-weight:700}
-html[data-theme="dark"] .qe-chip.ask,html[data-theme="dark"] .qb.ask,html[data-theme="dark"] .qe-chip.warn{background:#3a2d07;color:#fcd34d}
-html[data-theme="dark"] .qb.ok{background:#06371f;color:#4ade80}
-html[data-theme="dark"] .qb.fix{background:#1e1b4b;color:#c7d2fe}
-html[data-theme="dark"] .qe-chip,html[data-theme="dark"] .qe-drop,html[data-theme="dark"] .qe-grid,html[data-theme="dark"] .qe-in,html[data-theme="dark"] .qe-bar input,html[data-theme="dark"] .qe-bar select,html[data-theme="dark"] .qe-mini,html[data-theme="dark"] .qe-head{background:var(--white)}
 `;
     document.head.append(el);
   }
@@ -198,7 +192,7 @@ html[data-theme="dark"] .qe-chip,html[data-theme="dark"] .qe-drop,html[data-them
       btn('إغلاق', 'close', 'n', () => requestClose()));
 
     els.file = h('input', { type: 'file', accept: 'image/*', multiple: 'true', style: { display: 'none' } });
-    els.file.addEventListener('change', () => { addFiles(els.file.files); els.file.value = ''; });
+    els.file.addEventListener('change', () => { addFiles([...els.file.files]); els.file.value = ''; });
 
     els.strip = h('div', { class: 'qe-strip', style: { display: 'none' } });
     els.body = h('div', { class: 'qe-body' });
@@ -213,12 +207,12 @@ html[data-theme="dark"] .qe-chip,html[data-theme="dark"] .qe-drop,html[data-them
   }
   function chk(label, key) {
     const i = h('input', { type: 'checkbox', checked: st.opts[key] });
-    i.addEventListener('change', () => {
+    i.addEventListener('change', () => ActionHistory.perform('تغيير خيارات الإدخال السريع', null, async () => {
       st.opts[key] = i.checked;
-      if (key === 'double' && typeof AIHub !== 'undefined' && AIHub.setPrefs) AIHub.setPrefs({ verify: i.checked });
-      DB.put('meta', { id: 'qePrefs', double: !!st.opts.double, web: !!st.opts.web }).catch(() => {});
-      saveDraft();
-    });
+      if (key === 'double' && typeof AIHub !== 'undefined' && AIHub.setPrefs) await AIHub.setPrefs({ verify: i.checked });
+      await DB.put('meta', { id: 'qePrefs', double: !!st.opts.double, web: !!st.opts.web }).catch(() => {});
+      await saveDraft();
+    }));
     return h('label', { class: 'qe-opt' }, i, label);
   }
 
@@ -260,13 +254,21 @@ html[data-theme="dark"] .qe-chip,html[data-theme="dark"] .qe-drop,html[data-them
         h('img', { src: p.dataUrl, alt: '' }),
         p.items ? h('span', { class: 'ph-n' }, String(p.items)) : null);
       box.append(h('span', { class: 'ph-x', title: 'حذف الصورة',
-        onclick: e => { e.stopPropagation(); if (st.busy) return; st.photos.splice(i, 1); drawStrip(); drawBody(); saveDraft(); } }, '×'));
+        onclick: e => { e.stopPropagation(); if (st.busy) return; ActionHistory.perform('حذف صورة من الإدخال السريع', null, async () => { st.photos.splice(i, 1); drawStrip(); drawBody(); await saveDraft(); }); } }, '×'));
       els.strip.append(box);
     });
     els.strip.append(h('span', { class: 'qe-tip' }, '   أو الصق صورة بـ Ctrl+V'));
   }
 
   async function addFiles(files) {
+    if (!st || st.busy) return;
+    return ActionHistory.perform('إضافة صور للإدخال السريع', null, async () => {
+      st.busy = true;
+      try { await addFilesRaw(files); }
+      finally { st.busy = false; }
+    });
+  }
+  async function addFilesRaw(files) {
     const room = 10 - st.photos.length;
     const arr = [...files].filter(f => f && /^image\//.test(f.type)).slice(0, Math.max(0, room));
     if (!arr.length) { if (room <= 0) toast('الحد عشر صور في الجلسة الواحدة', 'r'); return; }
@@ -278,7 +280,7 @@ html[data-theme="dark"] .qe-chip,html[data-theme="dark"] .qe-drop,html[data-them
         if (p) st.photos.push({ id: uid(), name: clean(f.name, 60) || 'صورة', dataUrl: p.dataUrl, mime: p.mime, used: false, items: 0 });
       } catch (_) {}
     }
-    prog(''); drawStrip(); drawBody(); saveDraft();
+    prog(''); drawStrip(); drawBody(); await saveDraft();
   }
 
   function onPaste(e) {
@@ -421,7 +423,7 @@ html[data-theme="dark"] .qe-chip,html[data-theme="dark"] .qe-drop,html[data-them
     r._n.bhint = h('div', { class: 'qe-hint' });
     bt.append(r._n.bhint);
     bt.append(h('div', { class: 'qe-btns' }, h('button', { class: 'qe-mini', disabled: r.saved ? 'true' : null,
-      onclick: () => { if (r.saved) return; r.barcode = genBarcode(); bi.value = r.barcode; linkRow(r); paintStat(r); saveDraftSoon(); } }, 'توليد')));
+      onclick: () => ActionHistory.perform('توليد باركود إدخال سريع', null, async () => { if (r.saved) return; r.barcode = await genBarcode(); bi.value = r.barcode; linkRow(r); paintStat(r); saveDraftSoon(); }) }, 'توليد')));
     tr.append(bt);
 
     /* الإكسباير */
@@ -447,7 +449,8 @@ html[data-theme="dark"] .qe-chip,html[data-theme="dark"] .qe-drop,html[data-them
 
   function numCell(r, key, ph) {
     const td = h('td', {});
-    const i = h('input', { class: 'qe-in', type: 'number', min: '0', step: 'any', 'data-k': key, value: r[key] === '' || r[key] == null ? '' : r[key], placeholder: ph, disabled: r.saved ? 'true' : null });
+    const attrs = { class: 'qe-in', min: '0', 'data-k': key, value: r[key] === '' || r[key] == null ? '' : r[key], placeholder: ph, disabled: r.saved ? 'true' : null };
+    const i = key === 'stock' ? h('input', { ...attrs, type: 'number', step: 'any' }) : moneyInput(attrs);
     i.addEventListener('input', () => {
       r[key] = i.value === '' ? '' : r2(i.value);
       if (key === 'saleBase') r.autoSale = false; else autoSale(r);
@@ -562,7 +565,7 @@ html[data-theme="dark"] .qe-chip,html[data-theme="dark"] .qe-drop,html[data-them
     box.append(h('div', { class: 'qe-btns' },
       h('button', { class: 'qe-mini', onclick: () => { r.open = !r.open; if (r.open) r._n.tr.after(detailRow(r)); else closeDetail(r); } }, r.open ? 'إخفاء التفاصيل' : 'تفاصيل ومقارنة'),
       (r.alts && r.alts.length > 1) || r.productId ? h('button', { class: 'qe-mini', onclick: () => linkPicker(r) }, 'تبديل الربط') : null,
-      h('button', { class: 'qe-mini', onclick: () => { r.forceNew = !r.forceNew; linkRow(r); paintUnd(r); paintStat(r); saveDraftSoon(); } }, r.forceNew ? 'دعه مرتبطاً' : 'صنّفه جديدًا')));
+      h('button', { class: 'qe-mini', onclick: () => { r.forceNew = !r.forceNew; r.manual = true; linkRow(r); paintUnd(r); paintStat(r); saveDraftSoon(); } }, r.forceNew ? 'دعه مرتبطاً' : 'صنّفه جديدًا')));
   }
   function paintStat(r) {
     if (!r._n || !r._n.stat) return;
@@ -651,17 +654,27 @@ html[data-theme="dark"] .qe-chip,html[data-theme="dark"] .qe-drop,html[data-them
   }
 
   /* الربط بالمخزن — يعيد استخدام محرك مطابقة الماسح (اسم ← مرشحين ← جرعة/شركة/شكل يحسم) */
+  function scanRow(r) {
+    const dose = (r.doseV || '') + (r.doseU || '');
+    const src = { name: r.brandName, sci: r.sci || '', dose, form: r.form || '', company: r.company || '', read: r.read || '' };
+    return { ...src, src: { QuickEntry: src } };
+  }
   function linkRow(r) {
     let pid = null, alts = [], marks = null, amb = false;
     const X = IS();
-    if (r.barcode) { const by = state.products.find(p => !p.deleted && (p.barcodes || []).includes(r.barcode)); if (by) pid = by.id; }
-    if (!pid && X && X.autoLink) {
-      const shim = { name: r.brandName, company: r.company, dose: (r.doseV || '') + (r.doseU || ''), form: r.form, forceNew: !!r.forceNew };
-      X.autoLink(shim);
-      pid = shim.productId || null; alts = shim.alts || []; marks = shim.marks || null; amb = !!shim.ambiguous;
+    if (r.manual) {
+      r.productId = r.forceNew ? null : (r.productId || null);
+    } else {
+      if (r.barcode) { const by = state.products.find(p => !p.deleted && (p.barcodes || []).includes(r.barcode)); if (by) pid = by.id; }
+      if (!pid && X && X.autoLink) {
+        const shim = { ...scanRow(r), forceNew: !!r.forceNew };
+        X.autoLink(shim);
+        pid = shim.productId || null; alts = shim.alts || []; marks = shim.marks || null; amb = !!shim.ambiguous;
+        r.audit = shim.audit || null;
+      }
+      r.productId = r.forceNew ? null : pid;
     }
     r.alts = alts; r.marks = marks; r.ambiguous = amb;
-    r.productId = r.forceNew ? null : pid;
     r.dupBar = ''; r.dupName = '';
     if (r.barcode) {
       const other = state.products.find(p => !p.deleted && p.id !== r.productId && (p.barcodes || []).includes(r.barcode));
@@ -680,13 +693,13 @@ html[data-theme="dark"] .qe-chip,html[data-theme="dark"] .qe-drop,html[data-them
       const res = (q ? searchProducts(q) : []).slice(0, 20);
       if (!res.length && !q) (r.alts || []).forEach(id => { const p = findProd(id); if (p) res.push(p); });
       if (!res.length) list.append(h('div', { class: 'sug-empty' }, 'لا نتائج'));
-      res.forEach(p => list.append(h('div', { class: 'qe-li', onclick: () => { r.productId = p.id; r.forceNew = false; m.close(); linkRow(r); paintUnd(r); paintStat(r); saveDraftSoon(); } },
+      res.forEach(p => list.append(h('div', { class: 'qe-li', onclick: () => { r.productId = p.id; r.forceNew = false; r.manual = true; m.close(); linkRow(r); paintUnd(r); paintStat(r); saveDraftSoon(); } },
         p.brandName, h('small', {}, (p.company || '') + ' · مخزون ' + fmt(p.stockBase || 0)))));
     };
-    inp.addEventListener('input', () => draw(inp.value.trim()));
+    bindProductSearch(inp, () => draw(inp.value.trim()));
     body.append(inp, list);
     draw('');
-    const m = openModal({ title: 'اربط الصنف بسجل موجود', icon: 'search', body, wide: true, actions: [{ label: 'اتركه صنفاً جديداً', cls: 'r', onClick: c => { c(); r.forceNew = true; r.productId = null; linkRow(r); paintUnd(r); paintStat(r); saveDraftSoon(); } }] });
+    const m = openModal({ title: 'اربط الصنف بسجل موجود', icon: 'search', body, wide: true, actions: [{ label: 'اتركه صنفاً جديداً', cls: 'r', onClick: c => { c(); r.forceNew = true; r.productId = null; r.manual = true; linkRow(r); paintUnd(r); paintStat(r); saveDraftSoon(); } }] });
   }
 
   /* ───────────────────────── التكرار العمودي (توفير الوقت على 20 سطراً) ───────────────────────── */
@@ -697,11 +710,15 @@ html[data-theme="dark"] .qe-chip,html[data-theme="dark"] .qe-drop,html[data-them
     const list = targets();
     if (!list.length) return toast('لا توجد أسطر غير محفوظة', 'r');
     if (key === 'barcode') {
-      let n = 0;
-      list.forEach(r => { if (!r.barcode) { r.barcode = genBarcode(); n++; } linkRow(r); paintStat(r); });
-      saveDraftSoon();
-      toast(n ? 'وُلِّد باركود لـ ' + n + ' صنفاً (الفارغة فقط)' : 'كل الأسطر لها باركود');
-      return;
+      return ActionHistory.perform('توليد باركود للإدخال السريع', null, async () => {
+        let n = 0;
+        for (const r of list) {
+          if (!r.barcode) { r.barcode = await genBarcode(); n++; }
+          linkRow(r); paintStat(r);
+        }
+        saveDraftSoon();
+        toast(n ? 'وُلِّد باركود لـ ' + n + ' صنفاً (الفارغة فقط)' : 'كل الأسطر لها باركود');
+      });
     }
     if (!map) return;
     const src = markRow();
@@ -764,12 +781,15 @@ html[data-theme="dark"] .qe-chip,html[data-theme="dark"] .qe-drop,html[data-them
       p.barcodes = p.barcodes || [];
       if (r.barcode && !p.barcodes.includes(r.barcode)) p.barcodes.push(r.barcode);
       if (r.expiry) p.expiry = r.expiry;
+      const oldTop = num(p.purchasePriceTop);
       if (num(r.buyTop) > 0) p.purchasePriceTop = num(r.buyTop);
+      if (p.purchasePriceTop !== oldTop)
+        p.purchaseValueBase = (+p.stockBase || 0) * p.purchasePriceTop / (baseFactor(p) || 1);
       if (num(r.saleBase) > 0) p.salePriceBase = num(r.saleBase);
       const add = r.stock === '' ? 0 : num(r.stock);
       p.stockLog = Array.isArray(p.stockLog) ? p.stockLog : [];
       if (add !== 0) {
-        p.stockBase = r2((p.stockBase || 0) + add);
+        adjustStockKeepingAverage(p, add, { expiry: r.expiry || p.expiry || '' });
         p.stockLog.push({ ts: Date.now(), kind: 'adjust', delta: add, note: 'الإدخال السريع — إضافة جرد', empId: emp ? emp.id : '', empName: emp ? emp.name : '' });
       }
       await save('products', p);
@@ -779,13 +799,14 @@ html[data-theme="dark"] .qe-chip,html[data-theme="dark"] .qe-drop,html[data-them
     if (r.uMid && int(r.nSmall, 9999) <= 0) r.nSmall = 1;
     const profit = +(state.settings.profitPct ?? 30);
     const sale = num(r.saleBase) > 0 ? num(r.saleBase) : Math.round(num(r.buyTop) / bf * (1 + profit / 100));
-    const code = r.barcode || genBarcode();
+    const code = r.barcode || await genBarcode();
     const opening = r.stock === '' ? 0 : num(r.stock);
     const p = {
       id: uid(), brandName: nameLine(r), scientificName: clean(r.sci, 90), barcodes: [code],
       form: r.form || 'Tab', dose: (r.doseV || '') + (r.doseU || ''), expiry: r.expiry || '', featured: false,
       company: clean(r.company, 70), country: countryOf(clean(r.company, 70)),
       units: u, purchasePriceTop: num(r.buyTop), salePriceBase: sale, stockBase: opening,
+      purchaseValueBase: opening * num(r.buyTop) / (baseFactor({ units: u }) || 1),
       stockLog: opening ? [{ ts: Date.now(), kind: 'opening', delta: opening, note: 'جرد افتتاحي — الإدخال السريع', empId: emp ? emp.id : '', empName: emp ? emp.name : '' }] : [],
       createdAt: Date.now(), fromQuickEntry: true,
     };
@@ -795,14 +816,23 @@ html[data-theme="dark"] .qe-chip,html[data-theme="dark"] .qe-drop,html[data-them
   }
 
   async function saveOne(r) {
+    return ActionHistory.perform('حفظ صنف إدخال سريع', null, () => saveOneRaw(r));
+  }
+  async function saveOneRaw(r) {
     if (r.saved) return true;
     const e = validate(r);
     if (e.length) { showErrors([{ r, e }]); return false; }
     try {
+      const isNew = !r.productId, corrected = !!r.manual;
       const p = await writeProduct(r);
-      r.saved = true; r.savedId = p.id; r.savedName = p.brandName; r.newProduct = !r.productId || !findProd(r.productId);
+      r.productId = p.id; r.forceNew = false; r.manual = true;
+      r.saved = true; r.savedId = p.id; r.savedName = p.brandName; r.newProduct = isNew;
       st.lastNew.push(p);
       syncProductEverywhere(p);
+      const X = IS();
+      if (X && X.rememberAlias) {
+        try { await X.rememberAlias(scanRow(r), p, isNew || corrected ? 'manual' : 'import', false); } catch (_) {}
+      }
       linkRow(r);
       refreshList(); chips(); saveDraftSoon();
       return true;
@@ -813,6 +843,9 @@ html[data-theme="dark"] .qe-chip,html[data-theme="dark"] .qe-drop,html[data-them
   }
 
   async function saveAll() {
+    return ActionHistory.perform('حفظ أصناف الإدخال السريع', null, () => saveAllRaw());
+  }
+  async function saveAllRaw() {
     if (st.busy) return toast('انتظر حتى تنتهي القراءة', 'r');
     const list = targets();
     if (!list.length) return toast('كل الأصناف محفوظة', 'b');
@@ -853,10 +886,14 @@ html[data-theme="dark"] .qe-chip,html[data-theme="dark"] .qe-drop,html[data-them
   }
 
   function dropRow(r) {
+    return ActionHistory.perform('حذف سطر إدخال سريع', null, () => dropRowRaw(r));
+  }
+  async function dropRowRaw(r) {
     const ix = st.rows.indexOf(r);
     if (ix < 0) return;
     if (!r.saved && askCount(r) === 0 && clean(r.brandName, 1)) {
-      confirmBox('حذف هذا السطر؟ لن يُحفظ في المخزن.', { danger: true, okLabel: 'احذفه' }).then(y => { if (y) cut(ix); });
+      const yes = await confirmBox('حذف هذا السطر؟ لن يُحفظ في المخزن.', { danger: true, okLabel: 'احذفه' });
+      if (yes) cut(ix);
       return;
     }
     cut(ix);
@@ -871,6 +908,9 @@ html[data-theme="dark"] .qe-chip,html[data-theme="dark"] .qe-drop,html[data-them
   }
 
   async function clearAll() {
+    return ActionHistory.perform('مسح الإدخال السريع', null, () => clearAllRaw());
+  }
+  async function clearAllRaw() {
     if (st.busy) return;
     const un = targets().length;
     if (un || st.photos.length) {
@@ -879,20 +919,23 @@ html[data-theme="dark"] .qe-chip,html[data-theme="dark"] .qe-drop,html[data-them
     }
     st.rows.filter(r => r.open).forEach(closeDetail);
     st.rows = []; st.photos = []; st.mark = 0;
-    DB.del('meta', 'qeDraft').catch(() => {});
+    await DB.del('meta', 'qeDraft').catch(() => {});
     drawStrip(); drawBody(); chips();
   }
 
   function undoSave(r) {
+    return ActionHistory.perform('إخراج سطر محفوظ من الإدخال السريع', null, () => undoSaveRaw(r));
+  }
+  async function undoSaveRaw(r) {
     if (!r.saved || !r.savedId) return;
-    confirmBox('فكّ الحفظ يُخرج الصنف من الجدول فقط — ما تم تسجيله في المخزن يبقى كما هو (تعديله من صفحة الصنف).', { okLabel: 'أخرج السطر' }).then(y => {
-      if (!y) return;
-      const sid = r.savedId;
-      r.saved = false; r.savedId = '';
-      const i = st.lastNew.findIndex(p => p && p.id === sid);
-      if (i >= 0) st.lastNew.splice(i, 1);
-      refreshList();
-    });
+    const yes = await confirmBox('فكّ الحفظ يُخرج الصنف من الجدول فقط — ما تم تسجيله في المخزن يبقى كما هو (تعديله من صفحة الصنف).', { okLabel: 'أخرج السطر' });
+    if (!yes) return;
+    const sid = r.savedId;
+    r.saved = false; r.savedId = '';
+    const i = st.lastNew.findIndex(p => p && p.id === sid);
+    if (i >= 0) st.lastNew.splice(i, 1);
+    refreshList();
+    await saveDraft();
   }
 
   /* ملصقات الباركود للأصناف الجديدة في هذه الجلسة */
@@ -929,13 +972,13 @@ html[data-theme="dark"] .qe-chip,html[data-theme="dark"] .qe-drop,html[data-them
   let draftT = null;
   function saveDraftSoon() { clearTimeout(draftT); draftT = setTimeout(saveDraft, 700); chips(); }
   function saveDraft() {
-    if (!st) return;
+    if (!st) return Promise.resolve();
     const rows = st.rows.map(r => {
       const o = {}; Object.keys(r).forEach(k => { if (k !== '_n' && k !== 'alts' && k !== 'marks' && typeof r[k] !== 'function') o[k] = r[k]; });
       o.alts = (r.alts || []).slice(0, 8);
       return o;
     });
-    DB.put('meta', { id: 'qeDraft', ts: Date.now(), rows, photos: st.photos.map(p => ({ name: p.name, used: p.used, items: p.items })), opts: st.opts, pct: st.pct }).catch(() => {});
+    return ActionHistory.silentCall(() => DB.put('meta', { id: 'qeDraft', ts: Date.now(), rows, photos: st.photos.map(p => ({ name: p.name, used: p.used, items: p.items })), opts: st.opts, pct: st.pct })).catch(() => {});
   }
   /* المسودة ← سطر كامل الصلاحية حتى لو نقصت منه خلية */
   function hydrate(o) {
@@ -954,11 +997,11 @@ html[data-theme="dark"] .qe-chip,html[data-theme="dark"] .qe-drop,html[data-them
     let d = null;
     try { d = await DB.get('meta', 'qeDraft'); } catch (_) {}
     if (!d || !Array.isArray(d.rows) || !d.rows.length) return;
-    if (Date.now() - (d.ts || 0) > 86400000 * 3) { DB.del('meta', 'qeDraft').catch(() => {}); return; }
+    if (Date.now() - (d.ts || 0) > 86400000 * 3) { await DB.del('meta', 'qeDraft').catch(() => {}); return; }
     const un = d.rows.filter(r => !r.saved).length;
     if (!un) return;
     const yes = await confirmBox(`يوجد ${un} صنفاً غير محفوظ من جلسة سابقة (${clean(d.photos && d.photos.length ? d.photos.length + ' صورة' : 'بلا صور', 40)}). استعادتها؟`, { okLabel: 'نعم، استرجع', icon: 'history' });
-    if (!yes) { DB.del('meta', 'qeDraft').catch(() => {}); return; }
+    if (!yes) { await DB.del('meta', 'qeDraft').catch(() => {}); return; }
     st.rows = d.rows.map(r => hydrate(r));
     st.pct = d.pct != null ? d.pct : st.pct;
     st.photos = (d.photos || []).map(p => ({ id: uid(), name: clean(p.name, 60), dataUrl: '', mime: 'image/jpeg', used: !!p.used, items: p.items || 0, photoLost: true }));
@@ -1024,7 +1067,7 @@ Hard rules:
 - barcode: only an EAN/UPC you can actually read on the box (digits only). Otherwise "".
 - expiry: only if printed on a visible face, normalized "YYYY-MM" (05/2027 -> "2027-05"). A batch/lot number is NOT an expiry. Otherwise "".
 - confidence: 0-100 how sure you are about that line (blurry, cut off or tiny face = below 60).
-- read: the printed key text of that box (brand, strength, form, company, packing) in any language, max 90 chars — do not transcribe every word, speed matters.
+- read: copy the COMPLETE printed key text of that box (brand, strength, form, company, packing) verbatim in any language. Do not summarize or truncate it; this raw line is retained for deterministic matching and learning.
 Ignore hands, tables, shadows, price stickers, other photos, and any object you cannot read at least a brand name from. Never invent a product that is not in the image.
 Output must start with { and end with } and contain nothing else.`;
 
@@ -1086,7 +1129,7 @@ Output ONLY JSON:
       barcode: clean(o.barcode, 24).replace(/[^0-9A-Za-z-]/g, ''),
       expiry: (IS() && IS().normExpiry(o.expiry)) || '',
       count: Math.min(400, int(o.count, 400)) || 1, confidence: Math.min(100, int(o.confidence, 100)),
-      read: clean(o.read, 180),
+      read: clean(o.read, 600),
       flags: normFlags(o.flags), pack_evidence: clean(o.pack_evidence, 140),
     };
   }
@@ -1143,7 +1186,7 @@ Output ONLY JSON:
     return out;
   }
 
-  const slim = it => ({ name: it.name, sci: it.sci, dose_value: it.dose_value, dose_unit: it.dose_unit, form: it.form, company: it.company, pack_text: it.pack_text, pack_unit: it.pack_unit, strips: it.strips, per_strip: it.per_strip, units_per_pack: it.units_per_pack, barcode: it.barcode, expiry: it.expiry, count: it.count, confidence: it.confidence });
+  const slim = it => ({ name: it.name, sci: it.sci, dose_value: it.dose_value, dose_unit: it.dose_unit, form: it.form, company: it.company, pack_text: it.pack_text, pack_unit: it.pack_unit, strips: it.strips, per_strip: it.per_strip, units_per_pack: it.units_per_pack, barcode: it.barcode, expiry: it.expiry, count: it.count, confidence: it.confidence, read: it.read, flags: it.flags, pack_evidence: it.pack_evidence });
 
   /* ★ تفاصيل العطل في نافذة يسهل نسخها، لأن الملاحظة العابرة لا تُقرأ */
   function failModal(msg) {
@@ -1153,6 +1196,9 @@ Output ONLY JSON:
     openModal({ title: 'تعذّر التحليل — السبب', icon: 'warn', wide: true, body: h('div', { style: { display: 'flex', flexDirection: 'column', gap: '8px' } }, h('p', {}, 'انسخ هذا النص وأرسله للمشخّص:'), pre) });
   }
   async function run() {
+    return ActionHistory.perform('تحليل صور الإدخال السريع', null, () => runRaw());
+  }
+  async function runRaw() {
     if (st.busy) return;
     const todo = st.photos.filter(p => p.dataUrl && !p.used);
     if (!todo.length) return toast(st.photos.some(p => p.dataUrl) ? 'كل الصور قُرئت سابقاً — أضف صورة جديدة، أو احذف الأصناف المطلوبة من الجدول لتُعاد قراءتها' : 'أضف صورة واضحة للعلبات أولاً', 'r');
@@ -1193,12 +1239,12 @@ Output ONLY JSON:
       }
       if (!all.length) throw new Error('لم يُقرأ أي صنف من الصور — جرّب صورة أقرب وأوفر إضاءة');
       st.rows = dedupeRows(oldRows.concat(all));
-      chips(); saveDraft();
+      chips(); await saveDraft();
       toast(`قُرئ ${all.length} صنفاً — راجع الأعمدة ثم احفظ الكل`);
     } catch (e) {
       if (!st) return;
       if (e && e.cancelled) { st.rows = oldRows; toast('أُلغي التحليل'); }
-      else failmodal((e && e.message) || e);
+      else failModal((e && e.message) || e);
     } finally {
       if (st) { st.busy = false; st.cancel = null; }
       prog(''); chips(); drawBody();
@@ -1262,8 +1308,10 @@ Output ONLY JSON:
           return { text: ((c0.content && c0.content.parts) || []).map(x => x.text || '').join(''), reason: c0.finishReason || '' };
         };
         const gen = { temperature: 0, maxOutputTokens: 32768, responseMimeType: 'application/json' };
-        if (/gemini-3/.test(low)) gen.thinkingConfig = { thinkingLevel: 'low' };
-        else if (/flash|lite/.test(low)) gen.thinkingConfig = { thinkingBudget: 0 };   /* «flash» بلا تفكير — أسرع بمراتب وأقل توكنزاً */
+        if (/^gemini-(?:3|4)/.test(low)) {
+          const minimal = /flash-lite|^gemini-3-flash(?:-|$)|^gemini-3\.6-flash(?:-|$)/.test(low);
+          gen.thinkingConfig = { thinkingLevel: minimal ? 'MINIMAL' : 'LOW' };
+        } else if (/flash|lite/.test(low)) gen.thinkingConfig = { thinkingBudget: 0 };   /* «flash» بلا تفكير — أسرع بمراتب وأقل توكنزاً */
         else if (/gemini-2\.5-pro/.test(low)) gen.thinkingConfig = { thinkingBudget: 128 };
         let out = await send(gen);
         /* بعض المفاتيح ترفض حقول generationConfig — يُعاد الطلب بلا إعدادات بدل أن تفشل القراءة كلها */
@@ -1364,7 +1412,7 @@ Output ONLY JSON:
             }
             if (r.keyBad) { if (!m.local) qeBan.keys.add(ent.id); errs.push(m.label + ': المفتاح مرفوض'); break; }
             if (r.noModel) { if (!m.local) qeBan.pairs.add(ent.id + '|' + m.id); errs.push(m.model + ': ' + (r.msg || 'لا يدعم')); break; }
-            if (r.until) { quotaHit = true; if (!m.local) qeBan.ex.set(ent.id + '|' + m.id, r.until); errs.push(m.model + ' (' + r.status + '): حصة مستهلكة'); break; }
+            if (r.until) { quotaHit = true; if (!m.local) qeBan.ex.set(ent.id + '|' + m.id, r.until); errs.push(m.model + ' (' + r.status + '): ' + (r.noCredits ? 'بلا رصيد لدى المزوّد' : 'حصة مستهلكة')); break; }
             errs.push(`${m.model} (${r.status || '—'}): ${r.msg || 'خطأ'}`);
             if (r.retry) {
               /* العطل يخصّ النموذج لا المفتاح: إعادة واحدة ثم الانتقال لنموذج آخر فوراً */
@@ -1394,7 +1442,8 @@ Output ONLY JSON:
     await AIHub.load();
     const rank = m => (preferPid && m.provider === preferPid) ? 0 : (avoidPid && m.provider === avoidPid) ? 9 : 1;
     const heavy = m => /(pro|reason|thinking|opus|mythos|fable)/i.test(String(m.model)) ? 1 : 0;
-    const fast = m => /gemini-2\.5-flash/.test(m.model) ? 0 : /gemini-2\.0-flash/.test(m.model) ? 1 : /flash|lite|mini|haiku/i.test(m.model) ? 2 : 4;
+    const fast = m => /flash-lite|lite|mini|haiku/i.test(String(m.model)) ? 0 : /flash/i.test(String(m.model)) ? 1 : 3;
+    const version = m => +((/^(?:gemini|grok|gpt)-(\d+(?:\.\d+)?)/i.exec(String(m.model)) || [])[1] || 0);
     const seen = new Set(), all = [];
     const add = xs => (xs || []).forEach(m => {
       if (!m || !m.id || seen.has(m.id)) return;
@@ -1403,7 +1452,7 @@ Output ONLY JSON:
     });
     try { add(await AIHub.plan()); } catch (_) {}
     try { add(AIHub.visionPool ? AIHub.visionPool() : []); } catch (_) {}
-    all.sort((a, b) => rank(a) - rank(b) || heavy(a) - heavy(b) || fast(a) - fast(b) || b.score - a.score);
+    all.sort((a, b) => rank(a) - rank(b) || heavy(a) - heavy(b) || fast(a) - fast(b) || version(b) - version(a) || b.score - a.score);
     if (all.length) return all;
     throw new Error('لا يوجد نموذج صور جاهز — أضف مفتاح Gemini من: الإعدادات ← مفاتيح الذكاء الاصطناعي، وإن كان موسوماً «مرفوض» اضغط «تصفير الحالة» بجانبه');
   }
@@ -1430,6 +1479,9 @@ Output ONLY JSON:
 
   /* ───────────────────────── الافتتاح والتصغير والإغلاق ───────────────────────── */
   async function open() {
+    return ActionHistory.perform('فتح الإدخال السريع', null, () => openRaw());
+  }
+  async function openRaw(options = {}) {
     if (stage && stage.isConnected) {
       /* جلسة مصغَّرة تُستعاد كما هي: الصور والأسطر والخانات المعدَّلة — بلا أي إعادة بناء */
       if (st && st.minimized) {
@@ -1448,20 +1500,24 @@ Output ONLY JSON:
     try { qp = (await DB.get('meta', 'qePrefs')) || {}; } catch (_) {}
     if (qp.double == null) { try { const d = await DB.get('meta', 'qeDraft'); if (d && d.opts && d.opts.double != null) qp.double = !!d.opts.double; } catch (_) {} }
     if (typeof AIHub !== 'undefined' && AIHub.load) { try { await AIHub.load(); } catch (_) {} }
+    if (typeof InvoiceScanner.ensureAliasesLoaded === 'function') { try { await InvoiceScanner.ensureAliasesLoaded(); } catch (_) {} }
     const verify = (typeof AIHub !== 'undefined' && AIHub.getPrefs) ? AIHub.getPrefs().verify !== false : true;
     st = { photos: [], rows: [], busy: false, cancel: null, filter: 'all', q: '', mark: 0, calls: 0, judgeLabel: '',
       opts: { double: verify ? (qp.double != null ? !!qp.double : true) : false, web: qp.web != null ? !!qp.web : false }, pct: +(state.settings.profitPct ?? 30), lastNew: [], inbox: false, inboxOff: null, minimized: false };
     build();
+    if (typeof InvoiceScanner.loadAliases === 'function') InvoiceScanner.loadAliases().catch(() => {});
     $('#modal-root').append(stage);
     document.addEventListener('paste', onPaste);
     chips(); drawStrip(); drawBody();
     stage.focus();
     if (typeof Sync !== 'undefined' && Sync.ready && Sync.db) startInbox(); else setTimeout(() => { if (stage && stage.isConnected && st && !st.inboxOff) startInbox(); }, 3000);
-    restoreDraft();
+    if (!options.skipDraft) await restoreDraft();
   }
 
-  /* ★ التصغير لا يحذف شيئاً: النافذة تُخفى والمسودة تُحفظ، وتُفتح من زر «الإدخال السريع» في الإعدادات متى شئت */
   function minimize() {
+    return ActionHistory.recordUI('تصغير الإدخال السريع', null, () => minimizeRaw());
+  }
+  function minimizeRaw() {
     if (!stage || !st) return;
     if (st.busy && st.cancel) { try { st.cancel.abort(); } catch (_) {} }
     st.minimized = true;
@@ -1484,6 +1540,9 @@ Output ONLY JSON:
     forceClose();
   }
   function forceClose() {
+    return ActionHistory.perform('إغلاق الإدخال السريع', null, forceCloseRaw);
+  }
+  function forceCloseRaw() {
     if (!stage) return;
     if (st && st.busy && st.cancel) st.cancel.abort();
     if (st && st.inboxOff) { try { st.inboxOff(); } catch (_) {} }
@@ -1492,5 +1551,59 @@ Output ONLY JSON:
   }
   function isOpen() { return !!(stage && stage.isConnected && st && !st.minimized); }
 
-  return { open, minimize, close: forceClose, isOpen };
+  function capture() {
+    if (!stage || !stage.isConnected || !st) return null;
+    const copy = value => JSON.parse(JSON.stringify(value));
+    const sc = els.body && els.body.querySelector('.tbl-scroll');
+    return {
+      rows: copy(st.rows.map(r => {
+        const o = {};
+        Object.keys(r).forEach(k => {
+          if (k !== '_n' && typeof r[k] !== 'function') o[k] = r[k];
+        });
+        return o;
+      })),
+      photos: copy(st.photos.map(p => ({
+        id: p.id, name: p.name, dataUrl: p.dataUrl, mime: p.mime,
+        used: p.used, items: p.items
+      }))),
+      opts: copy(st.opts), pct: st.pct, filter: st.filter, q: st.q,
+      mark: st.mark, lastNew: copy(st.lastNew || []), minimized: !!st.minimized,
+      scrollTop: sc ? sc.scrollTop : 0
+    };
+  }
+
+  async function restore(saved) {
+    if (saved == null) return forceCloseRaw();
+    if (stage && stage.isConnected) forceCloseRaw();
+    await openRaw({ skipDraft: true });
+    if (!st) return;
+    st.rows = (saved.rows || []).map(r => hydrate(r));
+    st.photos = (saved.photos || []).map(p => ({ ...p }));
+    st.opts = { ...st.opts, ...(saved.opts || {}) };
+    if (typeof AIHub !== 'undefined' && AIHub.setPrefs) await AIHub.setPrefs({ verify: !!st.opts.double });
+    await DB.put('meta', { id: 'qePrefs', double: !!st.opts.double, web: !!st.opts.web });
+    st.pct = saved.pct != null ? saved.pct : st.pct;
+    st.filter = saved.filter || 'all';
+    st.q = saved.q || '';
+    st.mark = Math.max(0, Math.min(saved.mark | 0, st.rows.length - 1));
+    st.lastNew = saved.lastNew || [];
+    if (saved.minimized) {
+      st.minimized = true;
+      stage.style.display = 'none';
+      document.body.append(stage);
+      document.removeEventListener('paste', onPaste);
+    }
+    chips(); drawStrip(); drawBody();
+    await saveDraft();
+    queueMicrotask(() => {
+      if (!stage || !stage.isConnected || st.minimized) return;
+      const sc = els.body.querySelector('.tbl-scroll');
+      if (sc) sc.scrollTop = saved.scrollTop || 0;
+      const field = stage.querySelector(`[data-ix="${st.mark}"] input, [data-ix="${st.mark}"] select`);
+      if (field) field.focus({ preventScroll: true });
+    });
+  }
+
+  return { open, minimize, close: forceClose, isOpen, capture, restore };
 })();
