@@ -878,7 +878,7 @@ const Sync = {
   /* RTDB لا يحفظ المصفوفات الفارغة ويحوّل بعضها لكائنات → إعادتها لشكلها الأصلي */
   hydrate(store, d) {
     if (!d || typeof d !== 'object') return d;
-      const keys = { products: ['barcodes', 'units', 'stockLog', 'batches'], sales: ['items'], suppliers: ['openingDebtHistory'], purchases: ['items', 'papers', 'reconciliationDecisions'], bonuses: ['meltedLog'], wastes: ['items'], stocktakes: ['lines'], settings: ['unitNames', 'formNames', 'companies', 'drHidden'] }[store] || [];
+      const keys = { products: ['barcodes', 'units', 'stockLog', 'batches'], sales: ['items'], suppliers: ['openingDebtHistory'], purchases: ['items', 'papers', 'reconciliationDecisions'], payments: ['papers'], bonuses: ['meltedLog'], wastes: ['items'], stocktakes: ['lines'], settings: ['unitNames', 'formNames', 'companies', 'drHidden'] }[store] || [];
     keys.forEach(k => {
       if (d[k] == null) d[k] = [];
       else if (!Array.isArray(d[k])) d[k] = Object.values(d[k]);
@@ -4862,6 +4862,7 @@ function renderPurchaseReport(tab) {
     h('div', { class: 'page-title' }, h('span', { html: icon('history') }), 'تقرير المشتريات'),
     h('div', { class: 'spacer' }),
     h('button', { class: 'btn g', style: { flex: 'none' }, onclick: () => draw() }, h('span', { html: icon('search') }), 'بحث / تحديث'),
+    h('button', { class: 'btn b', style: { flex: 'none' }, title: 'وصولات التسديد ضمن المذخر والفترة المحددين أعلاه', onclick: () => ReceiptReader.browser({ supplierId: st.f.supplier || '', from: st.f.from || '', to: st.f.to || '' }) }, h('span', { html: icon('receipt') }), 'وصولات التسديد'),
         h('button', { class: 'mini-btn blue', style: { flex: 'none' }, onclick: () => { st.f.from = dateStr(); st.f.to = dateStr(); fromI.value = st.f.from; toI.value = st.f.to; draw(); } }, 'اليوم'),
     h('button', { class: 'mini-btn blue', style: { flex: 'none' }, onclick: () => { st.f.from = dateStr(Date.now() - 30 * 864e5); st.f.to = dateStr(); fromI.value = st.f.from; toI.value = st.f.to; draw(); } }, 'آخر 30 يوم'),
     h('button', { class: 'mini-btn blue', style: { flex: 'none' }, onclick: () => { [st.f.from, st.f.to] = monthRange(); fromI.value = st.f.from; toI.value = st.f.to; draw(); } }, 'الشهر الحالي'),
@@ -9795,6 +9796,7 @@ function renderSuppliers(tab) {
   page.append(h('div', { class: 'page-head' },
     h('div', { class: 'page-title' }, h('span', { html: icon('suppliers') }), 'حسابات مجهزين'),
     h('div', { class: 'spacer' }),
+        h('button', { class: 'btn b', onclick: () => ReceiptReader.open({}) }, h('span', { html: icon('receipt') }), 'قارئ وصل التسديد'),
         h('button', { class: 'btn g', onclick: () => openAddSupplierModal(() => renderTabContent(tab)) }, h('span', { html: icon('plus') }), 'إضافة مذخر')));
   const bodyBox = h('div', { class: 'page-body' });
   const tbody = h('tbody');
@@ -9809,6 +9811,7 @@ function renderSuppliers(tab) {
     h('td', { class: 'mono' }, s.lastPayment ? fmtDate(s.lastPayment.ts) : '—'),
     h('td', {}, h('div', { class: 'row-act' },
       h('button', { class: 'btn g', style: { padding: '8px 16px', fontSize: '13px' }, onclick: () => openPaymentModal(s.id) }, h('span', { html: icon('cash') }), 'تسديد'),
+      h('button', { class: 'btn b', style: { padding: '8px 16px', fontSize: '13px' }, title: 'وصولات التسديد المحفوظة في السحابة لهذا المذخر', onclick: () => ReceiptReader.browser({ supplierId: s.id }) }, h('span', { html: icon('eye') }), 'الوصولات'),
       h('button', { class: 'btn b', style: { padding: '8px 16px', fontSize: '13px' }, onclick: () => openSupplierBalanceModal(s, () => renderTabContent(tab)) }, h('span', { html: icon('edit') }), 'تعديل الرصيد'),
       h('button', { class: 'icon-btn del', title: 'حذف المذخر', html: icon('trash'), onclick: async () => {
         const yes = await confirmBox(`حذف المذخر «${s.name}»؟ (تبقى قوائمه محفوظة)`, { danger: true, okLabel: 'حذف' });
@@ -9830,6 +9833,7 @@ function openPaymentModal(supplierId) {
   const amtInp = moneyInput({ min: 0, placeholder: '0' });
   const discAmt = moneyInput({ min: 0, placeholder: '0' });
   const discPct = h('input', { type: 'number', min: 0, placeholder: '0', style: { width: '80px' } });
+  const rrBox = h('div', { class: 'f-field full' });   /* شريط الوصل المقروء — يملأه ReceiptReader */
   function current() { return (findSup(supSel.value) || { debt: 0 }).debt || 0; }
   function recalc(fromPct) {
     const amt = num(amtInp.value);
@@ -9841,7 +9845,16 @@ function openPaymentModal(supplierId) {
     afterEl.style.color = after > 0 ? 'var(--red)' : 'var(--green)';
     animNum(debtEl, current(), ' ' + cur());
   }
-  supSel.addEventListener('change', () => recalc());
+  function applyPending() {
+    const strip = window.ReceiptReader ? ReceiptReader.pendingStrip(supSel.value) : null;
+    rrBox.textContent = '';
+    if (strip) rrBox.append(strip);
+    const p = window.ReceiptReader ? ReceiptReader.pendingFor(supSel.value) : null;
+    if (!p) return;
+    if (p.info.paid != null) amtInp.value = p.info.paid;
+    if (p.info.discount != null) discAmt.value = p.info.discount;
+  }
+  supSel.addEventListener('change', () => { applyPending(); recalc(); });
   amtInp.addEventListener('input', () => recalc(true));
   discPct.addEventListener('input', () => recalc(true));
   discAmt.addEventListener('input', () => recalc(false));
@@ -9853,6 +9866,7 @@ function openPaymentModal(supplierId) {
     title: 'تسديد المذخر', icon: 'cash', wide: true,
     body: h('div', { class: 'form-grid' },
       h('div', { class: 'f-field full' }, h('label', {}, 'المذخر'), supSel),
+      rrBox,
       h('div', { class: 'f-field full' }, h('div', { class: 'sum-card r', style: { textAlign: 'center' } }, h('label', {}, 'الدين المتراكم الحالي'), debtEl)),
       h('div', { class: 'f-field full' }, kindBtns),
       h('div', { class: 'f-field' }, h('label', {}, 'المبلغ المسدد ', h('span', { class: 'req' }, '*')), amtInp),
@@ -9860,6 +9874,7 @@ function openPaymentModal(supplierId) {
       h('div', { class: 'f-field full' }, h('div', { class: 'sum-card n', style: { textAlign: 'center' } }, h('label', {}, 'الدين بعد العملية'), afterEl))),
     actions: [
       { label: 'إلغاء', cls: 'n', onClick: c => c() },
+      { label: 'قارئ وصل التسديد', cls: 'b', icon: 'receipt', onClick: c => { const sid = supSel.value; c(); ReceiptReader.open({ supplierId: sid }); } },
       { label: 'تنفيذ وحفظ', cls: 'g', icon: 'check', big: true, onClick: async c => ActionHistory.perform('حفظ تسديد مذخر', null, async () => {
         const amt = num(amtInp.value);
         if (!amt) return toast('أدخل المبلغ المسدد', 'r');
@@ -9870,6 +9885,7 @@ function openPaymentModal(supplierId) {
         sup.debt = kind === 'payment' ? (sup.debt || 0) - (amt + payDoc.discount) : (sup.debt || 0) - amt;
         payDoc.debtAfter = sup.debt;
         if (kind === 'payment') sup.lastPayment = { amount: amt, ts };
+        if (window.ReceiptReader) await ReceiptReader.attachIfPending(payDoc);   /* الصورة والأرقام تُرفق قبل الحفظ لا بعده */
         await save('payments', payDoc);
         await save('suppliers', sup);
         c(); refreshActiveTab();
@@ -9877,6 +9893,7 @@ function openPaymentModal(supplierId) {
       }) },
     ],
   });
+  applyPending();
   recalc();
   amtInp.focus();
 }
@@ -11652,6 +11669,7 @@ function renderStatement(tab) {
         statusCell,
                 h('td', {}, e.kind === 'opening' ? '' : h('div', { class: 'row-act' },
           isDoc ? h('button', { class: 'icon-btn view', title: 'عرض القائمة', html: icon('eye'), onclick: () => openTab('editpurch', { purchaseId: d.id, readonly: true }) }) : null,
+          !isDoc && Array.isArray(d.papers) && d.papers.length ? h('button', { class: 'icon-btn view', title: 'عرض صورة وصل التسديد', html: icon('receipt'), onclick: () => ReceiptReader.viewer(d) }) : null,
           e.kind === 'buy' && recon ? h('button', { class: 'icon-btn view', title: 'ملف تدقيق الحساب', html: icon('download'), onclick: () => exportReconciliationCase({ doc: d, result: recon }) }) : null,
           isDoc
             ? h('button', { class: 'icon-btn edit', title: 'تعديل القائمة', html: icon('edit'), onclick: () => openTab('editpurch', { purchaseId: d.id }) })

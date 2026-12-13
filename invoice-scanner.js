@@ -3187,7 +3187,7 @@ Return ONLY JSON: {"items":[{"idx":0,"seen":true,"name":"","sci":"","dose_value"
     return rec && Array.isArray(rec.reads) ? rec.reads : [];
   }
 
-    return { mount, usableModels: async k => orderModels(await listModels(k)), normExpiry, resolveCompany, prepImage, autoLink,
+    return { mount, usableModels: async k => orderModels(await listModels(k)), normExpiry, resolveCompany, prepImage, autoLink, gemRun, otherRun,
       cfg: () => cfg, loadCfg, loadAliases, ensureAliasesLoaded, mergeAliases, rememberAlias, aliasKey, aliasNewer, saveCfg, listModels, listGrokModels, geminiChoices, grokChoices, chatModels, entries, secEntries, renderKeysPanel,
       capture: () => mounted && mounted.capture(), restore: saved => mounted && mounted.restore(saved), restoreMeta, readMemory };
 })();

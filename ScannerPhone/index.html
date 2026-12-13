@@ -56,9 +56,12 @@
   .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--rd); flex: none; }
   .dot.on { background: var(--gr); }
   .mode, .pages { display: flex; align-items: center; justify-content: center; gap: 12px; background: var(--c); border: 1px solid var(--ln); border-radius: 18px; padding: 12px 14px; }
-  .mode { margin: 22px 0 0; }
-  .mlabel { font-size: 14px; font-weight: 600; color: var(--mu); padding: 6px 8px; border-radius: 9px; }
-  .mlabel.act { color: var(--bl); background: var(--c2); font-weight: 800; box-shadow: inset 0 -2px var(--bl); }
+  .mode { margin: 22px 0 0; flex-wrap: wrap; gap: 8px; }
+  .seg { position: relative; display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 6px 13px; border-radius: 11px; cursor: pointer; font-size: 14px; font-weight: 600; color: var(--mu); }
+  .seg input { position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; }
+  .seg.act { color: var(--bl); background: var(--c2); font-weight: 800; box-shadow: inset 0 -2px var(--bl); }
+  .seg input:focus-visible + span { outline: 2px solid var(--bl); outline-offset: 4px; border-radius: 6px; }
+  .seg input:disabled { cursor: default; }
   .sw { appearance: none; -webkit-appearance: none; position: relative; margin: 0; width: 51px; height: 32px; flex: none; border: 0; border-radius: 99px; background: #7676804d; cursor: pointer; }
   .sw::before { content: ''; position: absolute; width: 26px; height: 26px; top: 3px; right: 3px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px #0003; transition: transform .26s cubic-bezier(.2,.8,.2,1); }
   .sw:checked { background: var(--bl); }
@@ -113,10 +116,10 @@
     <div class="link"><span class="dot" id="dot"></span><span id="linkTxt">جارٍ الاتصال</span></div>
    </header>
 
-  <div class="mode">
-    <span class="mlabel act" id="mlScan">الماسح</span>
-    <label class="switch-target"><input class="sw" id="modeSw" type="checkbox" switch role="switch" aria-label="الإدخال السريع بدلاً من ماسح الفواتير"></label>
-    <span class="mlabel" id="mlQuick">إدخال سريع</span>
+  <div class="mode" id="modeBar" role="radiogroup" aria-label="وجهة الصور">
+    <label class="seg act"><input type="radio" name="dsMode" value="scan" checked><span id="mlScan">الماسح</span></label>
+    <label class="seg"><input type="radio" name="dsMode" value="quick"><span id="mlQuick">إدخال سريع</span></label>
+    <label class="seg"><input type="radio" name="dsMode" value="receipt"><span id="mlReceipt">وصولات</span></label>
   </div>
   <p class="mode-cap">تصل الصور مباشرة إلى <b id="capTo">ماسح الفواتير</b></p>
   <div class="pages" id="pagesMode">
@@ -165,7 +168,11 @@ const $ = id => document.getElementById(id);
 
 // Destination changes routing and labels, never the system palette.
 const QUICK_INBOX = 'pos/quickInbox';
-const isQuick = () => document.documentElement.classList.contains('quick');
+const RECEIPT_INBOX = 'pos/receiptInbox';
+let mode = 'scan';
+const isQuick = () => mode === 'quick';
+const isReceipt = () => mode === 'receipt';
+const currentInbox = () => (mode === 'quick' ? QUICK_INBOX : mode === 'receipt' ? RECEIPT_INBOX : INBOX);
 let pagesOn = false, draft = null, captureBusy = false, picker = null;
 const systemTheme = matchMedia('(prefers-color-scheme: dark)');
 function syncTheme() {
@@ -174,30 +181,39 @@ function syncTheme() {
 syncTheme();
 if (systemTheme.addEventListener) systemTheme.addEventListener('change', syncTheme);
 else if (systemTheme.addListener) systemTheme.addListener(syncTheme);
-function applyMode(q, byUser) {
+const MODE_TXT = {
+  scan: { to: 'ماسح الفواتير', h1: 'ماسح درب الشفاء', sub: 'صوّر الفاتورة وتصل للنظام تلقائياً', vibe: 22 },
+  quick: { to: 'الإدخال السريع', h1: 'الإدخال السريع', sub: 'صوّر علبات الدواء دفعة واحدة', vibe: [16, 45, 22] },
+  receipt: { to: 'قارئ وصل التسديد', h1: 'وصولات التسديد', sub: 'صوّر وصل التسديد ليُدقَّق مع حساب المذخر', vibe: [16, 45, 22, 45, 22] },
+};
+function applyMode(m, byUser) {
   if (byUser && (draft || captureBusy || picker)) { updateCaptureUI(); return; }
-  document.documentElement.classList.toggle('quick', q);
-  $('modeSw').checked = q;
-  $('mlScan').classList.toggle('act', !q);
-  $('mlQuick').classList.toggle('act', q);
-  $('capTo').textContent = q ? 'الإدخال السريع' : 'ماسح الفواتير';
+  mode = MODE_TXT[m] ? m : 'scan';
+  const t = MODE_TXT[mode];
+  document.documentElement.classList.toggle('quick', mode === 'quick');
+  document.documentElement.classList.toggle('receipt', mode === 'receipt');
+  for (const seg of document.querySelectorAll('#modeBar .seg')) {
+    const input = seg.querySelector('input'), on = input.value === mode;
+    input.checked = on; seg.classList.toggle('act', on);
+  }
+  $('capTo').textContent = t.to;
   const h1 = document.querySelector('header h1'), sub = document.querySelector('header p');
-  if (h1) h1.textContent = q ? 'الإدخال السريع' : 'ماسح درب الشفاء';
-  if (sub) sub.textContent = q ? 'صوّر علبات الدواء دفعة واحدة' : 'صوّر الفاتورة وتصل للنظام تلقائياً';
-  try { localStorage.setItem('ds_inbox_dest', q ? 'quick' : 'scan'); } catch (_) {}
+  if (h1) h1.textContent = t.h1;
+  if (sub) sub.textContent = t.sub;
+  try { localStorage.setItem('ds_inbox_dest', mode); } catch (_) {}
   updateCaptureUI();
-  if (byUser && navigator.vibrate) navigator.vibrate(q ? [16, 45, 22] : 22);
+  if (byUser && navigator.vibrate) navigator.vibrate(t.vibe);
 }
 function updateCaptureUI() {
-  const q = isQuick(), two = !q && pagesOn, waiting = !!draft;
+  const q = isQuick(), rc = isReceipt(), two = !q && !rc && pagesOn, waiting = !!draft;
   const firstReady = !!(draft && draft.pages.length);
-  $('pagesMode').hidden = q;
+  const locked = waiting || captureBusy || !!picker;
+  $('pagesMode').hidden = q || rc;
   $('pagesMode').classList.toggle('on', two);
-  $('modeSw').checked = q;
-  $('modeSw').disabled = waiting || captureBusy || !!picker;
+  for (const input of document.querySelectorAll('#modeBar input')) input.disabled = locked;
   $('pagesSw').checked = pagesOn;
   $('pagesSw').disabled = waiting || captureBusy || !!picker;
-  $('pageCap').hidden = q;
+  $('pageCap').hidden = q || rc;
   $('shot').disabled = $('pick').disabled = captureBusy || !!picker;
   for (const button of document.querySelectorAll('.retry')) button.disabled = captureBusy || !!picker;
   $('pagesLabel').textContent = two ? 'الوضع الثنائي مفعّل' : 'قائمة من صفحتين';
@@ -206,13 +222,15 @@ function updateCaptureUI() {
     ? (firstReady ? '١ بداية القائمة جاهزة — التقط ٢ الملحق' : 'مفعّل: ١ بداية القائمة + ٢ الملحق')
     : 'مغلق: صورة واحدة فقط';
   const cta = document.querySelector('.cta'), hint = document.querySelector('.hint'), shot = $('shot');
-  if (cta) cta.textContent = q ? 'صوّر العلبات' : two ? (firstReady ? 'صوّر صفحة الملحق' : 'صوّر بداية القائمة') : 'صوّر الفاتورة';
-  if (hint) hint.textContent = q
-    ? 'رصّ العلبات على سطح مستوٍ بحيث تظهر الواجهة الأمامية لكل علبة — صورة واحدة واضحة تكفي لعشرين أو ثلاثين صنفاً، وتصل مباشرة إلى «الإدخال السريع» في الحاسوب.'
-    : two
-      ? 'صوّر بداية القائمة أولاً، ثم صفحة الملحق. بعد الصورة الثانية تُرسل الصفحتان معاً ويقرأهما النظام كقائمة واحدة.'
-      : 'ضع الورقة على سطح مستوٍ بإضاءة جيدة. عند الالتقاط ترتفع الصورة وتُقرأ في برنامج الصيدلية دون أي خطوة أخرى.';
-  if (shot) shot.setAttribute('aria-label', q ? 'تصوير علبات الدواء' : two ? (firstReady ? 'تصوير صفحة الملحق' : 'تصوير بداية القائمة') : 'تصوير الفاتورة');
+  if (cta) cta.textContent = rc ? 'صوّر الوصل' : q ? 'صوّر العلبات' : two ? (firstReady ? 'صوّر صفحة الملحق' : 'صوّر بداية القائمة') : 'صوّر الفاتورة';
+  if (hint) hint.textContent = rc
+    ? 'صوّر وصل التسديد كاملاً بحيث يظهر اسم المذخر والمبلغ المسدد والخصم والرصيد السابق بوضوح — تُقرأ الصورة في «قارئ وصل التسديد» داخل حسابات مجهزين وتُدقَّق مع حساب المذخر قبل الحفظ.'
+    : q
+      ? 'رصّ العلبات على سطح مستوٍ بحيث تظهر الواجهة الأمامية لكل علبة — صورة واحدة واضحة تكفي لعشرين أو ثلاثين صنفاً، وتصل مباشرة إلى «الإدخال السريع» في الحاسوب.'
+      : two
+        ? 'صوّر بداية القائمة أولاً، ثم صفحة الملحق. بعد الصورة الثانية تُرسل الصفحتان معاً ويقرأهما النظام كقائمة واحدة.'
+        : 'ضع الورقة على سطح مستوٍ بإضاءة جيدة. عند الالتقاط ترتفع الصورة وتُقرأ في برنامج الصيدلية دون أي خطوة أخرى.';
+  if (shot) shot.setAttribute('aria-label', rc ? 'تصوير وصل التسديد' : q ? 'تصوير علبات الدواء' : two ? (firstReady ? 'تصوير صفحة الملحق' : 'تصوير بداية القائمة') : 'تصوير الفاتورة');
 }
 function setPages(on, byUser) {
   if (draft || captureBusy || picker) { updateCaptureUI(); return; }
@@ -232,7 +250,7 @@ function toast(text, kind) {
   document.body.append(el);
   setTimeout(() => el.remove(), 3200);
 }
-$('modeSw').onchange = () => applyMode($('modeSw').checked, true);
+for (const input of document.querySelectorAll('#modeBar input')) input.onchange = () => applyMode(input.value, true);
 $('pagesSw').onchange = () => setPages($('pagesSw').checked, true);
 const INBOX = 'pos/scanInbox';
 const MAX_SIDE = 2200, QUALITY = 0.86, MAX_HISTORY = 8, MAX_UNSENT = 8;
@@ -375,10 +393,13 @@ function draw(job) {
   preview.hidden = !job.thumb;
   if (job.thumb && preview.getAttribute('src') !== job.thumb) preview.src = job.thumb;
   el.querySelector('.t').textContent = (job.twoPage ? 'قائمة صفحتين • ' : '') +
-    (job.inbox === QUICK_INBOX ? 'إدخال سريع • ' : 'الماسح • ') + job.time;
+    (job.inbox === QUICK_INBOX ? 'إدخال سريع • ' : job.inbox === RECEIPT_INBOX ? 'وصولات • ' : 'الماسح • ') + job.time;
   const [cls, txt] = STATUS[job.status] || STATUS.error;
   const QTXT = (job.inbox || INBOX) === QUICK_INBOX
-    ? { new: 'وصلت للسحابة — بانتظار فتح «الإدخال السريع» في الحاسوب', processing: 'الإدخال السريع يقرأ العلبات…', done: 'تمت القراءة في الإدخال السريع ✓', failed: 'فشلت قراءة العلبات — صوّرها من جديد' } : null;
+    ? { new: 'وصلت للسحابة — بانتظار فتح «الإدخال السريع» في الحاسوب', processing: 'الإدخال السريع يقرأ العلبات…', done: 'تمت القراءة في الإدخال السريع ✓', failed: 'فشلت قراءة العلبات — صوّرها من جديد' }
+    : (job.inbox || INBOX) === RECEIPT_INBOX
+      ? { new: 'وصلت للسحابة — بانتظار فتح «قارئ وصل التسديد» في الحاسوب', processing: 'القارئ يدقّق الوصل مع حساب المذخر…', done: 'تمت قراءة الوصل وتدقيقه ✓', failed: 'فشلت قراءة الوصل — صوّره من جديد بإضاءة أفضل' }
+      : null;
   const s = el.querySelector('.s');
   s.className = 's ' + cls; s.textContent = job.message || (QTXT && QTXT[job.status]) || txt;
   el.querySelector('.bar').style.display = job.status === 'uploading' ? '' : 'none';
@@ -474,7 +495,7 @@ async function upload(job) {
       status: 'new',
       createdAt: job.createdAt,
       device: 'phone',
-      dest: (job.inbox || INBOX) === QUICK_INBOX ? 'quick' : 'scan',
+      dest: (job.inbox || INBOX) === QUICK_INBOX ? 'quick' : (job.inbox || INBOX) === RECEIPT_INBOX ? 'receipt' : 'scan',
       image: pages[0].full,
       images: pages.length > 1 ? pages.map(p => p.full) : null,
       thumb: pages[0].thumb,
@@ -498,7 +519,7 @@ async function upload(job) {
   }
 }
 
-function makeJob(twoPage, inbox = isQuick() ? QUICK_INBOX : INBOX) {
+function makeJob(twoPage, inbox = currentInbox()) {
   const id = (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2, 10));
   const d = new Date();
   const job = { id, createdAt: d.getTime(), twoPage: !!twoPage, pages: [], status: 'compressing', progress: 0, thumb: '',
@@ -547,8 +568,8 @@ function hasRoom() {
 async function handleFile(file, selection) {
   if (!file || captureBusy || picker) return;
   if (file.type && !file.type.startsWith('image/')) { toast('اختر ملف صورة', 'b'); return; }
-  const two = selection ? selection.two : !isQuick() && pagesOn;
-  const inbox = selection ? selection.inbox : isQuick() ? QUICK_INBOX : INBOX;
+  const two = selection ? selection.two : !isQuick() && !isReceipt() && pagesOn;
+  const inbox = selection ? selection.inbox : currentInbox();
   if (!draft && !hasRoom()) { toast('أكمل رفع الصور المعلّقة قبل إضافة صورة أخرى', 'b'); return; }
   if (two && draft && draft.pages.length >= 2) return;
   const job = two ? (draft || (draft = makeJob(true, inbox))) : makeJob(false, inbox);
@@ -566,7 +587,7 @@ function closePicker(input) {
 function openPicker(input) {
   if (captureBusy || picker) return;
   if (!draft && !hasRoom()) { toast('أكمل رفع الصور المعلّقة قبل إضافة صورة أخرى', 'b'); return; }
-  input.selection = { two: !isQuick() && pagesOn, inbox: isQuick() ? QUICK_INBOX : INBOX };
+  input.selection = { two: !isQuick() && !isReceipt() && pagesOn, inbox: currentInbox() };
   picker = input;
   input.value = '';
   updateCaptureUI();
@@ -590,7 +611,7 @@ window.addEventListener('focus', () => {
 });
 
 pagesOn = false;
-applyMode(false);
+applyMode('scan');
 try { localStorage.removeItem('ds_scan_pages'); } catch (_) {}
 boot();
 </script>

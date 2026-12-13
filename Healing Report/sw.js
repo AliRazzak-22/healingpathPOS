@@ -1,4 +1,4 @@
-const CACHE='fin-reports-v3';
+const CACHE='fin-reports-v4';
 const SHELL=['./','./index.html','./manifest.webmanifest','./logo-180.png'];
 const SDK=['https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js','https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js','https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js'];
 self.addEventListener('install',event=>event.waitUntil(caches.open(CACHE).then(cache=>Promise.allSettled([...SHELL,...SDK].map(url=>cache.add(new Request(url,{cache:'reload'}))))).then(()=>self.skipWaiting())));

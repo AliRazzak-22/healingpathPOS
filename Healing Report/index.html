@@ -494,7 +494,7 @@ const supDebtTotal = () => liveSups().reduce((x, s) => x + num(s.debt), 0);
 const custDebtTotal = () => liveCusts().reduce((x, c) => x + num(c.debt), 0);
 
 /* ── ترطيب مصفوفات RTDB (تصل ككائنات أحياناً) ── */
-const ARR_KEYS = { products:['barcodes','units','stockLog','batches'], sales:['items'], purchases:['items','papers'], bonuses:['meltedLog'], wastes:['items'], settings:['unitNames','companies','drHidden'] };
+const ARR_KEYS = { products:['barcodes','units','stockLog','batches'], sales:['items'], purchases:['items','papers'], payments:['papers'], bonuses:['meltedLog'], wastes:['items'], settings:['unitNames','companies','drHidden'] };
 function hydrate(store, d) {
   if (!d || typeof d !== 'object') return d;
   (ARR_KEYS[store] || []).forEach(k => {
@@ -1356,9 +1356,10 @@ function statementSheet(kind, id) {
   const rows = pagedHTML('statement', [...evs].reverse(), e => {
     const plus = isSup ? (e.kind === 'buy' || e.kind === 'opening') : e.kind === 'sale';
     const zero = isSup && (e.kind === 'buy' || e.kind === 'buyret') && !e.credit;
+    const paper = isSup && (e.kind === 'pay' || e.kind === 'deposit') && Array.isArray(e.doc.papers) && e.doc.papers.length ? `<button class="chip" data-action="pay-paper" data-id="${esc(e.doc.papers[0])}" data-pay="${esc(e.doc.id)}" style="margin-top:5px">${icon('receipt')} وصل التسديد</button>` : '';
     return `<div class="st-row">
       <span class="badge ${badgeCls(e.kind)}">${esc(e.label)}</span>
-      <div class="tx"><b>${fmtDate(e.ts)}</b><span>${fmtTime(e.ts)}${e.doc.employeeName?` • ${esc(e.doc.employeeName)}`:''}${zero?' • نقدي (لا أثر على الدين)':''}</span></div>
+      <div class="tx"><b>${fmtDate(e.ts)}</b><span>${fmtTime(e.ts)}${e.doc.employeeName?` • ${esc(e.doc.employeeName)}`:''}${zero?' • نقدي (لا أثر على الدين)':''}</span>${paper}</div>
       <div class="amt num ${plus?'r':'g'}">${zero?'—':`${plus?'+':'−'} ${fmt(e.amount)}`}</div>
       <div class="after num ${e.after>0?'r':'g'}">${fmt(e.after)}</div>
     </div>`;
@@ -1381,6 +1382,31 @@ function statementSheet(kind, id) {
     <div class="card">${sums}
       <div class="tot-line final"><span>الرصيد الحالي</span><b class="num ${debt>0?'r':'g'}">${money(debt)}</b></div>
     </div>`);
+}
+/* صورة وصل التسديد من السحابة — نفس مسار صور القوائم في النظام، وتُعرض بنقرة من كشف حساب المذخر */
+function paperSheet(paperId, payId) {
+  const safe = String(paperId || '').replace(/[^0-9a-zA-Z_-]/g, '');
+  const back = `<button class="btn ghost" data-action="pay-back" data-id="${esc(payId || '')}" style="margin-top:10px">${icon('back')} رجوع لكشف الحساب</button>`;
+  openSheet('صورة وصل التسديد', `<div class="card" id="paper-box">${emptyHTML('جارٍ تحميل الصورة…', '')}</div>${back}`);
+  const box = $('#paper-box');
+  const say = msg => { if (box) box.innerHTML = emptyHTML(msg, ''); };
+  if (!safe) { say('لا توجد صورة مرتبطة بهذا التسديد'); return; }
+  if (!cloudDb) { if (box) box.innerHTML = emptyHTML('الصور محفوظة في السحابة', 'بدّل المصدر إلى السحابة ثم أعد فتح الوصل'); return; }
+  let settled = false;
+  const timer = setTimeout(() => { if (!settled) { settled = true; say('انتهت مهلة التحميل — تحقق من الاتصال بالسحابة'); } }, 25000);
+  cloudDb.ref('pos/scans/' + safe).once('value').then(snap => {
+    if (settled) return;
+    settled = true; clearTimeout(timer);
+    const d = snap && snap.val();
+    const url = d && typeof d.dataUrl === 'string' ? d.dataUrl : '';
+    /* لا يُعرض إلا صورة base64 صالحة — أي قيمة أخرى تُرفض بدل حقنها في الصفحة */
+    if (!/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]{120,}$/i.test(url)) { say('لا توجد صورة صالحة لهذا الوصل'); return; }
+    if (!box) return;
+    box.innerHTML = `<img src="${url}" alt="صورة وصل التسديد" style="width:100%;border-radius:14px;display:block">
+      <div class="tot-line" style="margin-top:10px"><span>الحجم</span><b>${esc(String(d.bytesKB || '—'))} KB</b></div>
+      <div class="tot-line"><span>التقاط</span><b>${esc(String(d.createdBy || '—'))}</b></div>
+      <a class="btn" href="${url}" download="وصل-تسديد.jpg">${icon('download')} تنزيل الصورة</a>`;
+  }).catch(() => { if (!settled) { settled = true; clearTimeout(timer); say('تعذّر تحميل الصورة من السحابة'); } });
 }
 let pickerKind = '', pickerOptions = [];
 function filterPicker(kind) {
@@ -1589,6 +1615,8 @@ document.addEventListener('click', e => {
   else if (a === 'purchase') purchaseSheet(el.dataset.id);
   else if (a === 'sup-statement') statementSheet('sup', el.dataset.id);
   else if (a === 'cust-statement') statementSheet('cust', el.dataset.id);
+  else if (a === 'pay-paper') paperSheet(el.dataset.id, el.dataset.pay);
+  else if (a === 'pay-back') { const pay = D.payments.find(p => p.id === el.dataset.id); if (pay && pay.supplierId) statementSheet('sup', pay.supplierId); else closeSheet(); }
   else if (a === 'filter-picker') filterPicker(el.dataset.kind);
   else if (a === 'pick-filter') {
     UI[pickerKind === 'supplier' ? 'purchSup' : 'salesEmp'] = el.dataset.id;

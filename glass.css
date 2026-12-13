@@ -910,3 +910,16 @@ html[data-theme="glass"] .cart-act-bar .row-act .icon-btn.edit:hover{background:
 html[data-theme="glass"] .cart-act-bar .row-act .icon-btn.del:hover{background:var(--g-red);color:#fff}
 html[data-theme="glass"] .cart-act-bar .row-act .icon-btn:hover{transform:none}
 
+/* ── قارئ وصل التسديد — جلد زجاجي فقط، بلا تغيير تخطيط ── */
+html[data-theme="glass"] .rr-wait{border-color:var(--g-border);background:var(--g-panel-2);color:var(--g-ink)}
+html[data-theme="glass"] .rr-shot{border-color:var(--g-border);background:var(--g-panel-2)}
+html[data-theme="glass"] .rr-sup,html[data-theme="glass"] .rr-cell,html[data-theme="glass"] .rr-strip{background:var(--g-panel-2);border-color:var(--g-border)}
+html[data-theme="glass"] .rr-cand button{background:var(--g-panel-2);border-color:var(--g-border);color:var(--g-ink)}
+html[data-theme="glass"] .rr-cand button:hover{border-color:var(--g-blue);color:var(--g-blue)}
+html[data-theme="glass"] .rr-cell small,html[data-theme="glass"] .rr-note{color:var(--g-muted)}
+html[data-theme="glass"] .rr-check{border-color:var(--g-border);background:var(--g-panel-2)}
+html[data-theme="glass"] .rr-check.ok{border-color:rgba(46,125,78,.45);color:var(--g-green)}
+html[data-theme="glass"] .rr-check.warn{border-color:rgba(242,179,61,.55);color:var(--g-amber)}
+html[data-theme="glass"] .rr-check.bad{border-color:rgba(178,58,58,.45);color:var(--g-red)}
+html[data-theme="glass"] .rr-strip.ok{border-color:rgba(46,125,78,.45)}
+html[data-theme="glass"] .rr-strip.bad{border-color:rgba(178,58,58,.45)}
