@@ -285,9 +285,15 @@ const ReceiptReader = (() => {
   /* ───────────── 5) صندوق الهاتف: pos/receiptInbox (مستقل عن صندوقَي الفواتير والإدخال) ───────────── */
   function startInbox(onJob) {
     const my = ++session;
+    let waited = 0;
     const attempt = () => {
       if (my !== session) return;
-      if (!window.Sync || !Sync.ready || !Sync.db) { setTimeout(attempt, 1500); return; }
+      /* Sync مُعلن بـ const في app.js فهو رابط lexical عام لا خاصية على window — نفس فحص cloudReady() */
+      if (typeof Sync === 'undefined' || !Sync.ready || !Sync.db) {
+        if (++waited === 20) toast('المزامنة مع السحابة غير جاهزة — تحقّق من الاتصال ثم أعد فتح القارئ', 'r');
+        setTimeout(attempt, 1500);
+        return;
+      }
       if (inboxOff) return;
       const ref = Sync.db.ref(INBOX);
       const handler = snap => { if (my === session) void claim(snap, onJob); };
@@ -625,3 +631,5 @@ const ReceiptReader = (() => {
 
   return { open, viewer, browser, identify, verify, parseReceipt, attachIfPending, pendingFor, pendingStrip, clearPending, startInbox, stopInbox };
 })();
+/* app.js يستدعي ReceiptReader مجرّداً وأحياناً عبر window.ReceiptReader — الربط المجرّد وحده لا يكفي */
+window.ReceiptReader = ReceiptReader;
