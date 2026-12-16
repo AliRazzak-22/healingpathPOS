@@ -20,7 +20,7 @@ window.Stocktake = (() => {
     let v = views.get(tab);
     if (!v) {
       v = {
-        year: yearNow(), docId: '', mode: 'annual', filter: 'all', query: '',
+        year: yearNow(), docId: '', mode: 'annual', filter: 'all', cartFilter: 'all', query: '',
         singleProductId: '', saveTimer: 0, checking: false, saving: false,
       };
       views.set(tab, v);
@@ -45,6 +45,36 @@ window.Stocktake = (() => {
     return linesOf(doc, line.productId).find(other => other !== line
       && lineCartId(other) !== lineCartId(line) && other.counted && other.actualQty != null) || null;
   };
+  const countedElsewhere = (doc, productId) => linesOf(doc, productId).find(line =>
+    lineCartId(line) !== cartId() && line.counted && line.actualQty != null) || null;
+  const canEditLine = (doc, line) => doc.status === 'draft'
+    && (!line || lineCartId(line) === cartId()) && !(line && lockedBy(doc, line));
+  const ownerName = (doc, owner, line) => {
+    const current = line || selectedLines(doc, owner)[0];
+    return String((doc.carts || {})[owner]?.name || current?.cartName || current?.countedByName
+      || (owner === cartId() ? cartName() : '')).trim() || `جهاز ${String(owner).slice(-4)}`;
+  };
+  function selectedLines(doc, owner = 'all') {
+    const selected = new Map();
+    (doc.lines || []).forEach(line => {
+      if (!line || !findProd(line.productId) || lineRemoved(doc, line)
+        || (doc.carts || {})[lineCartId(line)]?.migratedTo) return;
+      if (owner != null && owner !== 'all' && lineCartId(line) !== String(owner)) return;
+      const key = removedKey(line), previous = selected.get(key);
+      if (!previous || lineTime(line) > lineTime(previous)) selected.set(key, line);
+    });
+    return [...selected.values()];
+  }
+  function annualCarts(doc) {
+    const carts = new Map();
+    const add = (id, line) => {
+      if (!(doc.carts || {})[id]?.migratedTo && !carts.has(id)) carts.set(id, { id, name: ownerName(doc, id, line) });
+    };
+    add(cartId());
+    Object.keys(doc.carts || {}).forEach(id => add(id));
+    selectedLines(doc).forEach(line => add(lineCartId(line), line));
+    return [...carts.values()];
+  }
   const blankLine = (p, owner = cartId()) => ({
     productId: p.id, cartId: String(owner), cartName: cartName(), systemAtCount: r2(p.stockBase), actualQty: null,
     counted: false, countedAt: 0, countedById: '', countedByName: '', countedByDevice: '',
@@ -294,13 +324,15 @@ window.Stocktake = (() => {
     });
   }
 
-  function calculate(doc) {
-    const all = products();
+  function calculate(doc, owner = 'all') {
+    const all = products(), aggregate = owner == null || owner === 'all';
     const selected = new Map();
-    (doc.lines || []).forEach(line => {
-      if (!line || !findProd(line.productId) || lineRemoved(doc, line)) return;
+    selectedLines(doc, owner).forEach(line => {
+      // Normalization keeps losing duplicate rows for review, not as pending work.
+      if (lockedBy(doc, line)) return;
       const previous = selected.get(line.productId);
-      if (!previous || (line.counted && line.actualQty != null && !previous.counted)) selected.set(line.productId, line);
+      if (!previous || (line.counted && line.actualQty != null
+        && !(previous.counted && previous.actualQty != null))) selected.set(line.productId, line);
     });
     let counted = 0, purchase = 0, sales = 0, shortage = 0, surplus = 0;
     selected.forEach(line => {
@@ -317,7 +349,8 @@ window.Stocktake = (() => {
     return {
       total: selected.size, counted, purchase: r2(purchase), sales: r2(sales),
       shortage: r2(shortage), surplus: r2(surplus), net: r2(surplus - shortage),
-      inventoryTotal: all.length, remaining: Math.max(0, all.length - selected.size),
+      inventoryTotal: aggregate ? all.length : selected.size,
+      remaining: aggregate ? Math.max(0, all.length - selected.size) : Math.max(0, selected.size - counted),
     };
   }
 
@@ -583,7 +616,7 @@ window.Stocktake = (() => {
   function placeLockNotice(row) {
     if (!row) return;
     const host = row.closest('.st-table-scroll');
-    const notice = host && host.querySelector(`[data-st-lock-for="${CSS.escape(row.dataset.stRow || '')}"]`);
+    const notice = host && host.querySelector(`[data-st-lock-for="${CSS.escape(row.dataset.stKey || row.dataset.stRow || '')}"]`);
     if (!host || !notice) return;
     notice.hidden = row.hidden;
     if (row.hidden) return;
@@ -596,11 +629,12 @@ window.Stocktake = (() => {
     row.querySelector('.st-lock-notice')?.remove();
     const host = row.closest('.st-table-scroll');
     if (!host) return;
-    const previous = host.querySelector(`[data-st-lock-for="${CSS.escape(p.id)}"]`);
+    const key = row.dataset.stKey || p.id;
+    const previous = host.querySelector(`[data-st-lock-for="${CSS.escape(key)}"]`);
     if (previous) previous.remove();
     const locked = lockedBy(doc, line);
     if (!locked) return;
-    const notice = h('div', { class: 'st-lock-notice', dataset: { stLockFor: p.id } },
+    const notice = h('div', { class: 'st-lock-notice', dataset: { stLockFor: key } },
       h('span', { html: icon('lock') }),
       h('div', {}, h('b', {}, `تم جرد المادة من جهاز «${locked.countedByName || locked.cartName || 'آخر'}»`), h('small', {}, 'لا يمكن تعديلها من هذا الجهاز')));
     host.append(notice);
@@ -613,15 +647,25 @@ window.Stocktake = (() => {
     const actual = counted ? qty(line.actualQty) : null;
     const diff = counted ? r2(actual - qty(line.systemAtCount)) : null;
     const cost = costBase(p);
-    const locked = counted ? null : lockedBy(doc, line);
+    const locked = lockedBy(doc, line), foreign = lineCartId(line) !== cartId();
+    const editable = canEditLine(doc, line);
     row.classList.toggle('is-counted', counted);
     row.classList.toggle('is-locked', !!locked);
-    row.dataset.stLocked = locked ? String(locked.cartId || '') : '';
+    row.classList.toggle('is-foreign', foreign);
+    row.dataset.stLocked = locked ? lineCartId(locked) : '';
     const input = row.querySelector('[data-st-actual]');
-    if (input) input.disabled = doc.status !== 'draft' || !!locked;
+    if (input) {
+      input.disabled = !editable;
+      if (input !== document.activeElement || !editable) input.value = line.actualQty != null ? String(line.actualQty) : '';
+    }
     const expiry = row.querySelector('[data-st-expiry-cell]');
-    if (expiry) expiry.disabled = doc.status !== 'draft' || !!locked;
-    row.querySelectorAll('.st-product-actions button').forEach(button => { button.disabled = !!locked; });
+    if (expiry && expiry.tagName === 'BUTTON') {
+      expiry.disabled = !editable;
+      expiry.querySelector('.st-expiry-chips')?.replaceWith(expiryChips(doc, p, line));
+    } else if (expiry) expiry.replaceWith(expiryDisplay(doc, p, line));
+    row.querySelectorAll('.st-product-actions button').forEach(button => { button.disabled = !editable; });
+    const owner = row.querySelector('[data-st-owner]');
+    if (owner) owner.textContent = `سلة ${ownerName(doc, lineCartId(line), line)}`;
     updateLockNotice(row, doc, line, p);
     const system = row.querySelector('[data-st-system]');
     if (system) {
@@ -630,7 +674,9 @@ window.Stocktake = (() => {
       if (counted) system.title = `بداية العد: ${fmt(line.systemAtCount)} ${smallUnitName(p)}`;
     }
     const status = row.querySelector('[data-st-status]');
-    if (status) status.textContent = locked ? 'مقفلة من جهاز آخر' : counted ? (doc.status === 'closed' ? 'مكتمل' : 'محفوظ في المسودة') : 'لم يُجرد';
+    if (status) status.textContent = locked ? 'مقفلة من سلة أخرى'
+      : foreign ? (counted ? 'معدود — للعرض فقط' : 'لم يُجرد — للعرض فقط')
+        : counted ? (doc.status === 'closed' ? 'مكتمل' : 'محفوظ في المسودة') : 'لم يُجرد';
     const purchase = row.querySelector('[data-st-purchase]');
     if (purchase) purchase.textContent = counted ? money(actual * cost) : '—';
     const unknown = row.querySelector('[data-st-unknown]');
@@ -646,14 +692,51 @@ window.Stocktake = (() => {
     }
   }
 
+  function updateCartTabs(tab, doc) {
+    const host = tab.el.querySelector('[data-st-cart-tabs]');
+    if (!host) return;
+    const v = view(tab), carts = annualCarts(doc);
+    if (v.cartFilter !== 'all' && !carts.some(cart => cart.id === v.cartFilter)) v.cartFilter = 'all';
+    const entries = [{ id: 'all', name: 'الكل' }, ...carts];
+    const existing = new Map([...host.querySelectorAll('[data-st-cart-filter]')].map(button => [button.dataset.stCartFilter, button]));
+    entries.forEach(({ id, name }) => {
+      let button = existing.get(id);
+      if (!button) {
+        button = h('button', {
+          type: 'button', class: 'st-cart-badge', 'data-st-cart-filter': id,
+          onclick: async () => {
+            if (view(tab).cartFilter === id) return;
+            await flush(tab);
+            view(tab).cartFilter = id;
+            paint(tab);
+          },
+        }, h('span', { 'data-st-cart-name': '' }), h('b'));
+        host.append(button);
+      }
+      existing.delete(id);
+      const active = id === v.cartFilter;
+      button.classList.toggle('active', active);
+      button.setAttribute('aria-pressed', String(active));
+      button.querySelector('[data-st-cart-name]').textContent = name;
+      button.querySelector('b').textContent = fmt(calculate(doc, id).total);
+      button.title = id === 'all' ? 'مواد جميع السلال — تعديل سلة هذا الجهاز فقط'
+        : `${name}${id === cartId() ? ' — سلة هذا الجهاز' : ' — للعرض فقط'}`;
+    });
+    existing.forEach(button => button.remove());
+  }
+
   function updateSummary(tab, doc) {
-    const sum = calculate(doc);
+    const aggregate = calculate(doc), own = calculate(doc, cartId());
+    const sum = calculate(doc, view(tab).cartFilter);
+    updateCartTabs(tab, doc);
     const root = tab.el.querySelector('.st-summary');
     if (!root) return;
     const set = (key, value) => {
       const node = root.querySelector(`[data-st-sum="${key}"]`);
       if (node) node.textContent = value;
     };
+    set('scope', view(tab).cartFilter === 'all' ? 'تقدّم جرد جميع السلال'
+      : `تقدّم سلة ${ownerName(doc, view(tab).cartFilter)}`);
     set('progress', `${fmt(sum.counted)} / ${fmt(sum.inventoryTotal)}`);
     set('percent', `${sum.inventoryTotal ? Math.min(100, Math.round(sum.counted / sum.inventoryTotal * 100)) : 0}%`);
     set('purchase', money(sum.purchase));
@@ -668,19 +751,19 @@ window.Stocktake = (() => {
     const bar = root.querySelector('.st-progress-bar i');
     if (bar) bar.style.width = `${sum.inventoryTotal ? Math.min(100, Math.round(sum.counted / sum.inventoryTotal * 100)) : 0}%`;
     const save = tab.el.querySelector('[data-st-save]');
-    if (save) save.disabled = doc.status !== 'draft' || !sum.counted;
+    if (save) save.disabled = doc.status !== 'draft' || !own.counted;
     const finish = tab.el.querySelector('[data-st-finish]');
     if (finish) {
-      finish.disabled = doc.status !== 'draft' || !sum.total || sum.counted !== sum.total;
-      finish.title = sum.counted !== sum.total
-        ? `بقي ${fmt(sum.total - sum.counted)} مادة مختارة بدون جرد`
-        : sum.remaining ? `يمكنك الإنهاء، وسيخبرك النظام أن ${fmt(sum.remaining)} مادة لم تُضف للجرد` : 'إنهاء الجرد';
+      finish.disabled = doc.status !== 'draft' || !aggregate.total || aggregate.counted !== aggregate.total;
+      finish.title = aggregate.counted !== aggregate.total
+        ? `بقي ${fmt(aggregate.total - aggregate.counted)} مادة مختارة في جميع السلال بدون جرد`
+        : aggregate.remaining ? `يمكنك الإنهاء، وسيخبرك النظام أن ${fmt(aggregate.remaining)} مادة لم تُضف للجرد` : 'إنهاء جرد جميع السلال';
     }
   }
 
   function updateSingle(tab, doc, p, line) {
     const root = tab.el.querySelector('.st-single');
-    if (!root) return;
+    if (!root || view(tab).singleProductId !== p.id) return;
     const counted = line.counted && line.actualQty != null;
     const actual = counted ? qty(line.actualQty) : null;
     const diff = counted ? r2(actual - qty(line.systemAtCount)) : null;
@@ -698,26 +781,34 @@ window.Stocktake = (() => {
       diffNode.classList.toggle('is-shortage', counted && diff < -0.005);
       diffNode.classList.toggle('is-surplus', counted && diff > 0.005);
     }
-    const locked = lockedBy(doc, line);
+    const locked = lockedBy(doc, line), foreign = lineCartId(line) !== cartId();
+    const editable = canEditLine(doc, line);
     const input = root.querySelector('[data-st-single-actual]');
-    if (input) input.disabled = doc.status !== 'draft' || !!locked;
+    if (input) {
+      input.disabled = !editable;
+      if (input !== document.activeElement || !editable) input.value = line.actualQty != null ? String(line.actualQty) : '';
+    }
+    const expiry = root.querySelector('[data-st-expiry-cell]');
+    if (expiry && expiry.tagName === 'BUTTON') expiry.disabled = !editable;
+    else if (expiry) expiry.replaceWith(expiryDisplay(doc, p, line));
     const match = root.querySelector('[data-st-single-match]');
     const save = root.querySelector('[data-st-single-save]');
-    if (match) match.disabled = doc.status !== 'draft' || !!locked;
-    if (save) save.disabled = doc.status !== 'draft' || !!locked || !counted;
+    if (match) match.disabled = !editable;
+    if (save) save.disabled = !editable || !counted;
     const notice = root.querySelector('.st-single-lock');
     if (notice) notice.remove();
-    if (locked) {
+    if (locked || foreign) {
       const product = root.querySelector('.st-single-product');
+      const owner = locked || line;
       if (product) product.after(h('div', { class: 'st-single-lock' },
         h('span', { html: icon('lock') }),
-        h('div', {}, h('b', {}, `تم جرد المادة من جهاز «${locked.countedByName || locked.cartName || 'آخر'}»`), h('small', {}, 'لا يمكن تعديلها من هذا الجهاز'))));
+        h('div', {}, h('b', {}, `المادة في سلة «${ownerName(doc, lineCartId(owner), owner)}»`), h('small', {}, 'للعرض فقط — لا يمكن تعديلها من هذا الجهاز'))));
     }
     updateSummary(tab, doc);
   }
 
   function updateAll(tab, doc, p, line) {
-    const row = tab.el.querySelector(`[data-st-row="${CSS.escape(p.id)}"]`);
+    const row = tab.el.querySelector(`[data-st-row="${CSS.escape(p.id)}"][data-st-cart="${CSS.escape(lineCartId(line))}"]`);
     updateAnnualRow(row, doc, line, p);
     updateSingle(tab, doc, p, line);
     updateSummary(tab, doc);
@@ -747,8 +838,7 @@ window.Stocktake = (() => {
   }
 
   function markCounted(doc, p, line, value) {
-    const locked = lockedBy(doc, line);
-    if (locked) return false;
+    if (!line || !canEditLine(doc, line)) return false;
     const acc = me();
     if (!line.counted) {
       line.systemAtCount = r2(p.stockBase);
@@ -764,6 +854,7 @@ window.Stocktake = (() => {
   }
 
   function setActual(tab, doc, p, line, input) {
+    if (!line || doc.status !== 'draft' || lineCartId(line) !== cartId()) return false;
     const locked = lockedBy(doc, line);
     if (locked) {
       input.value = line.actualQty != null ? String(line.actualQty) : '';
@@ -786,9 +877,11 @@ window.Stocktake = (() => {
 
   function bindActual(tab, doc, p, line, input) {
     input.value = line && line.actualQty != null ? String(line.actualQty) : '';
-    input.disabled = doc.status !== 'draft' || !!(line && lockedBy(doc, line));
+    input.disabled = !canEditLine(doc, line) || !!(!line && countedElsewhere(doc, p.id));
+    if (line && lineCartId(line) !== cartId()) return;
     let committing = false;
-    const currentLine = () => line || lineOf(doc, p.id, cartId()) || ensureLine(doc, p, cartId());
+    const currentLine = () => line || lineOf(doc, p.id, cartId())
+      || (!countedElsewhere(doc, p.id) ? ensureLine(doc, p, cartId()) : null);
     const commit = async returnToSearch => {
       if (committing || input.disabled) return false;
       committing = true;
@@ -806,6 +899,7 @@ window.Stocktake = (() => {
       }
     };
     input.addEventListener('input', () => {
+      if (input.disabled) return;
       const fields = [...tab.el.querySelectorAll('input:not([type=password]):not([type=file]),select,textarea,[contenteditable="true"]')];
       const index = fields.indexOf(input);
       input.dataset.historyField = String(index);
@@ -832,12 +926,18 @@ window.Stocktake = (() => {
 
   function refreshExpiryCells(tab, doc, p) {
     document.querySelectorAll(`[data-st-expiry-cell="${CSS.escape(p.id)}"]`).forEach(node => {
-      const line = lineOf(doc, p.id, cartId()) || blankLine(p, cartId());
+      const owner = node.dataset.stExpiryCart || cartId();
+      const line = lineOf(doc, p.id, owner) || blankLine(p, owner);
       node.replaceWith(expiryControl(tab, doc, p, line));
     });
   }
 
   async function persistExpiries(tab, doc, p, line, entries) {
+    const latest = docById(doc.id), current = latest && lineOf(latest, p.id, lineCartId(line));
+    if (!current || latest.status !== 'draft' || lineCartId(current) !== cartId()) {
+      toast('لا يمكن تعديل دفعات مادة من سلة أخرى أو جرد منتهٍ', 'r'); return false;
+    }
+    doc = latest; line = current;
     const locked = lockedBy(doc, line);
     if (locked) { toast(`تم جرد المادة من جهاز «${locked.countedByName || locked.cartName || 'آخر'}»`, 'r'); return false; }
     const counted = line.counted && line.actualQty != null;
@@ -903,7 +1003,7 @@ window.Stocktake = (() => {
   }
 
   function openExpiryEditor(tab, doc, p, line) {
-    if (doc.status !== 'draft') return;
+    if (doc.status !== 'draft' || !line || lineCartId(line) !== cartId()) return;
     const locked = lockedBy(doc, line);
     if (locked) { toast(`تم جرد المادة من جهاز «${locked.countedByName || locked.cartName || 'آخر'}»`, 'r'); return; }
     const counted = line.counted && line.actualQty != null;
@@ -964,22 +1064,37 @@ window.Stocktake = (() => {
     sync();
   }
 
-  function expiryControl(tab, doc, p, line) {
-    const current = line || lineOf(doc, p.id, cartId());
-    const locked = current && lockedBy(doc, current);
-    const list = displayExpiries(doc, current || blankLine(p, cartId()), p);
+  function expiryChips(doc, p, line) {
+    const list = displayExpiries(doc, line || blankLine(p), p);
     const chips = list.length
       ? list.slice(0, 2).map(e => h('span', { class: 'st-expiry-chip' + (e.expiry <= monthNow() ? ' expired' : ''), title: `${fmt(e.qtyBase)} ${smallUnitName(p)}` }, expiryLabel(e.expiry)))
       : [h('span', { class: 'st-expiry-empty' }, 'لا يوجد تاريخ')];
     if (list.length > 2) chips.push(h('span', { class: 'st-expiry-more' }, `+${fmt(list.length - 2)}`));
+    return h('span', { class: 'st-expiry-chips' }, chips);
+  }
+
+  function expiryDisplay(doc, p, line) {
+    return h('span', {
+      class: 'st-expiry-button st-expiry-readonly', 'data-st-expiry-cell': p.id,
+      'data-st-expiry-cart': lineCartId(line), title: 'تواريخ الانتهاء — للعرض فقط',
+    }, expiryChips(doc, p, line));
+  }
+
+  function expiryControl(tab, doc, p, line) {
+    const current = line || lineOf(doc, p.id, cartId());
+    if (doc.status !== 'draft' || (current && lineCartId(current) !== cartId())) return expiryDisplay(doc, p, current);
+    const locked = current && lockedBy(doc, current);
     return h('button', {
       class: 'st-expiry-button', type: 'button', 'data-st-expiry-cell': p.id,
-      disabled: doc.status !== 'draft' || !!locked, title: locked ? 'تم جرد المادة من جهاز آخر' : doc.status === 'draft' ? 'تعديل تواريخ الانتهاء والدفعات' : 'تواريخ الانتهاء المحفوظة',
+      'data-st-expiry-cart': current ? lineCartId(current) : cartId(),
+      disabled: !canEditLine(doc, current) || !!(!current && countedElsewhere(doc, p.id)),
+      title: locked ? 'تم جرد المادة من سلة أخرى' : 'تعديل تواريخ الانتهاء والدفعات',
       onclick: () => {
-        const actualLine = current || lineOf(doc, p.id, cartId()) || ensureLine(doc, p, cartId());
-        openExpiryEditor(tab, doc, p, actualLine);
+        const actualLine = current || lineOf(doc, p.id, cartId());
+        if (!canEditLine(doc, actualLine) || (!actualLine && countedElsewhere(doc, p.id))) return;
+        openExpiryEditor(tab, doc, p, actualLine || ensureLine(doc, p, cartId()));
       },
-    }, h('span', { class: 'st-expiry-chips' }, chips), h('span', { class: 'st-expiry-edit', html: icon('edit') }));
+    }, expiryChips(doc, p, current), h('span', { class: 'st-expiry-edit', html: icon('edit') }));
   }
 
   const packagingInfo = p => {
@@ -1000,8 +1115,9 @@ window.Stocktake = (() => {
       h('div', { class: 'st-product-text' },
         h('b', {}, p.brandName),
         h('small', {}, (p.barcodes || []).join(' • ') || 'بلا باركود'),
-        pack ? h('small', { class: 'st-pack-info' }, pack) : null),
-      h('div', { class: 'st-product-actions' },
+        pack ? h('small', { class: 'st-pack-info' }, pack) : null,
+        h('small', { class: 'st-owner', 'data-st-owner': '' }, '')),
+      line && lineCartId(line) !== cartId() ? null : h('div', { class: 'st-product-actions' },
         h('button', { class: 'icon-btn edit', title: 'تعديل المنتج', html: icon('edit'), onclick: () => openTab('product', { productId: p.id, returnTab: tab.id, editOnly: true }) }),
         h('button', { class: 'icon-btn view', title: 'جرد هذه المادة', html: icon('check'), onclick: () => { view(tab).singleProductId = p.id; view(tab).mode = 'single'; paint(tab); } }),
         allowRemove && line ? h('button', { class: 'icon-btn r', title: 'إزالة من الجرد', html: icon('close'), onclick: () => removeProduct(tab, doc, p, line) }) : null));
@@ -1009,6 +1125,7 @@ window.Stocktake = (() => {
 
   async function removeProduct(tab, doc, p, line) {
     if (doc.status !== 'draft') return;
+    if (lineCartId(line) !== cartId()) return toast('لا يمكن إزالة مادة من سلة صيدلي آخر', 'r');
     const locked = lockedBy(doc, line);
     if (locked) return toast(`تم جرد المادة من جهاز «${locked.countedByName || locked.cartName || 'آخر'}»`, 'r');
     if (line.counted || line.appliedActual != null) return toast('امسح العدد الفعلي أولاً قبل إزالة المادة من الجرد', 'r');
@@ -1055,10 +1172,13 @@ window.Stocktake = (() => {
       h('th', {}, 'مجموع الشراء'), h('th', {}, 'الفرق / المجهول')));
   }
 
-  function focusAdd(tab) {
+  function focusAdd(tab, productId) {
     requestAnimationFrame(() => {
       const input = tab.el.querySelector('[data-st-add]');
-      if (input) { input.focus(); input.select(); }
+      if (input) { input.focus({ preventScroll: true }); input.select(); }
+      if (!productId) return;
+      const row = tab.el.querySelector(`[data-st-row="${CSS.escape(productId)}"][data-st-cart="${CSS.escape(cartId())}"]`);
+      if (row && typeof row.scrollIntoView === 'function') row.scrollIntoView({ block: 'center', behavior: 'smooth' });
     });
   }
 
@@ -1067,7 +1187,7 @@ window.Stocktake = (() => {
     v.filter = 'all';
     applyFilters(tab);
     requestAnimationFrame(() => {
-      const row = tab.el.querySelector(`[data-st-row="${CSS.escape(productId)}"]`);
+      const row = tab.el.querySelector(`[data-st-row="${CSS.escape(productId)}"][data-st-cart="${CSS.escape(cartId())}"]`);
       const input = row && row.querySelector('[data-st-actual]');
       if (row && row.dataset.stLocked) return toast('تم جرد المادة من جهاز آخر', 'r');
       if (!input || input.disabled) return;
@@ -1081,9 +1201,14 @@ window.Stocktake = (() => {
   }
   async function addProductRaw(tab, doc, p) {
     if (doc.status !== 'draft') return;
+    const claimed = countedElsewhere(doc, p.id);
+    if (claimed) {
+      toast(`«${p.brandName}» مجرودة بالفعل في سلة «${ownerName(doc, lineCartId(claimed), claimed)}» — لا يمكن جردها مرة أخرى`, 'r');
+      return;
+    }
     view(tab).lastAddedId = p.id;
     if (lineOf(doc, p.id, cartId())) {
-      const row = tab.el.querySelector(`[data-st-row="${CSS.escape(p.id)}"]`);
+      const row = tab.el.querySelector(`[data-st-row="${CSS.escape(p.id)}"][data-st-cart="${CSS.escape(cartId())}"]`);
       if (row) { row.scrollIntoView({ block: 'center', behavior: 'smooth' }); row.classList.add('flash'); setTimeout(() => row.classList.remove('flash'), 700); }
       return;
     }
@@ -1091,9 +1216,10 @@ window.Stocktake = (() => {
     line.updatedAt = Date.now();
     doc.updatedAt = Date.now();
     view(tab).filter = 'all';
+    if (view(tab).cartFilter !== 'all' && view(tab).cartFilter !== cartId()) view(tab).cartFilter = 'all';
     await save('stocktakes', doc);
     paint(tab);
-    focusAdd(tab);
+    focusAdd(tab, p.id);
   }
 
   function smartSearch(tab, doc) {
@@ -1104,22 +1230,33 @@ window.Stocktake = (() => {
     const draw = () => {
       const q = input.value;
       const found = searchProducts(q);
-      const already = found.find(p => lineOf(doc, p.id, cartId()));
-      items = found.filter(p => !lineOf(doc, p.id, cartId()));
+      items = found.filter(p => !countedElsewhere(doc, p.id));
       selected = -1;
       box.innerHTML = '';
       if (!q.trim()) { close(); return; }
-      if (already) box.append(h('div', { class: 'sug-empty' }, `«${already.brandName}» مضافة بالفعل إلى الجرد`));
-      else if (!items.length) box.append(h('div', { class: 'sug-empty' }, `لا توجد مادة مطابقة لـ «${q}»`));
-      else items.forEach(p => box.append(h('div', { class: 'sug-item', 'data-st-suggest': p.id, onclick: () => pick(p) },
-        h('span', { class: 'sug-ic', html: icon('pill') }),
-        h('div', { class: 'sug-name' }, p.brandName, coTag(p),
-          _layHits.has(p.id)
-            ? h('span', { class: 'sug-lay' }, '↔ كتابة معكوسة')
-            : _smartHits.has(p.id) ? h('span', { class: 'sug-lay' }, '✦ اقتراح ذكي') : null,
-          h('small', {}, [p.scientificName, p.form, p.dose].filter(Boolean).join(' • '))),
-        h('span', { class: 'sug-stock' + ((p.stockBase || 0) <= (state.settings.lowStock ?? 10) ? ' low' : '') }, `${fmt(p.stockBase || 0)} ${smallUnitName(p)}`),
-        h('span', { class: 'sug-price' }, money(costBase(p))))));
+      if (!found.length) box.append(h('div', { class: 'sug-empty' }, `لا توجد مادة مطابقة لـ «${q}»`));
+      else found.forEach(p => {
+        const lockLine = countedElsewhere(doc, p.id);
+        if (lockLine) {
+          box.append(h('div', { class: 'sug-item sug-locked', 'aria-disabled': 'true' },
+            h('span', { class: 'sug-ic', html: icon('lock') }),
+            h('div', { class: 'sug-name' }, p.brandName, coTag(p),
+              h('small', {}, `مجرودة بالفعل في سلة «${ownerName(doc, lineCartId(lockLine), lockLine)}» — لا يمكن جردها مرة أخرى`)),
+            h('span', { class: 'sug-stock' }, `${fmt(p.stockBase || 0)} ${smallUnitName(p)}`)));
+          return;
+        }
+        const inCart = lineOf(doc, p.id, cartId());
+        box.append(h('div', { class: 'sug-item' + (inCart ? ' sug-incart' : ''), 'data-st-suggest': p.id, onclick: () => pick(p) },
+          h('span', { class: 'sug-ic', html: icon('pill') }),
+          h('div', { class: 'sug-name' }, p.brandName, coTag(p),
+            inCart ? h('span', { class: 'sug-lay', title: 'موجودة في سلة هذا الجهاز — اضغط للانتقال إلى صفها' }, '✓ مضافة بالفعل — الانتقال للصف')
+              : _layHits.has(p.id)
+                ? h('span', { class: 'sug-lay', title: 'حروف معكوسة أو لوحة مفاتيح مختلفة' }, '↔ كتابة معكوسة')
+                : _smartHits.has(p.id) ? h('span', { class: 'sug-lay', title: 'تصحيح قريب من الاسم المسجل' }, '✦ اقتراح ذكي') : null,
+            h('small', {}, [p.scientificName, p.form, p.dose].filter(Boolean).join(' • '))),
+          h('span', { class: 'sug-stock' + ((p.stockBase || 0) <= (state.settings.lowStock ?? 10) ? ' low' : '') }, `المخزون: ${fmt(p.stockBase || 0)} ${smallUnitName(p)}`),
+          h('span', { class: 'sug-price' }, money(costBase(p)))));
+      });
       box.classList.add('show');
     };
     const pick = p => {
@@ -1135,7 +1272,11 @@ window.Stocktake = (() => {
         e.preventDefault();
         if (items[selected]) pick(items[selected]);
         else if (items.length === 1 || (input.value.trim() && items.length)) pick(items[0]);
-        else if (input.value.trim()) toast('لا توجد مادة مطابقة', 'r');
+        else if (input.value.trim()) {
+          const hit = searchProducts(input.value).find(p => countedElsewhere(doc, p.id));
+          const hitLine = hit && countedElsewhere(doc, hit.id);
+          toast(hit ? `«${hit.brandName}» مجرودة بالفعل في سلة «${ownerName(doc, lineCartId(hitLine), hitLine)}»` : 'لا توجد مادة مطابقة', 'r');
+        }
       } else if (e.code === 'Space' || e.key === ' ') {
         if (input.value.trim()) return;
         e.preventDefault();
@@ -1147,7 +1288,7 @@ window.Stocktake = (() => {
         e.preventDefault();
         if (!items.length) return;
         selected = e.key === 'ArrowDown' ? Math.min(selected + 1, items.length - 1) : Math.max(selected - 1, 0);
-        $$('.sug-item', box).forEach((el, i) => el.classList.toggle('sel', i === selected));
+        $$('.sug-item:not(.sug-locked)', box).forEach((el, i) => el.classList.toggle('sel', i === selected));
       } else if (e.key === 'Escape') close();
     });
     const outside = e => {
@@ -1163,9 +1304,9 @@ window.Stocktake = (() => {
 
   function renderAnnual(tab, doc) {
     const v = view(tab);
-    const selected = (doc.lines || []).filter(line => lineCartId(line) === cartId())
+    const selected = selectedLines(doc, v.cartFilter)
       .map(line => ({ line, p: findProd(line.productId) })).filter(x => x.p);
-    const sum = calculate(doc), closed = doc.status !== 'draft';
+    const sum = calculate(doc, v.cartFilter), closed = doc.status !== 'draft';
     const page = h('div', { class: 'page st-page' });
     const years = [...new Set([yearNow(), yearNow() - 1, yearNow() - 2, v.year, ...state.stocktakes.map(d => +d.year).filter(Boolean)])].sort((a, b) => b - a);
     const yearSelect = h('select', { class: 'st-year-select', 'aria-label': 'سنة الجرد' }, years.map(y => h('option', { value: y, selected: +y === +v.year }, String(y))));
@@ -1182,7 +1323,7 @@ window.Stocktake = (() => {
 
     const summary = h('div', { class: 'st-summary st-summary-inline' },
       h('div', { class: 'st-progress-card' },
-        h('div', { class: 'st-progress-top' }, h('span', {}, 'تقدّم جرد المواد'), h('b', { dir: 'ltr', 'data-st-sum': 'progress' }, `${fmt(sum.counted)} / ${fmt(sum.inventoryTotal)}`)),
+        h('div', { class: 'st-progress-top' }, h('span', { 'data-st-sum': 'scope' }, 'تقدّم جرد جميع السلال'), h('b', { dir: 'ltr', 'data-st-sum': 'progress' }, `${fmt(sum.counted)} / ${fmt(sum.inventoryTotal)}`)),
         h('div', { class: 'st-progress-bar' }, h('i', { style: { width: `${sum.inventoryTotal ? Math.min(100, Math.round(sum.counted / sum.inventoryTotal * 100)) : 0}%` } })),
         h('small', { 'data-st-sum': 'percent' }, `${sum.inventoryTotal ? Math.min(100, Math.round(sum.counted / sum.inventoryTotal * 100)) : 0}%`),
         h('small', { class: 'st-saved', 'data-st-saved': '' }, 'لم تُحفظ مسودة بعد')),
@@ -1199,22 +1340,22 @@ window.Stocktake = (() => {
     const filters = [['all', 'الكل'], ['pending', 'لم يُجرد'], ['shortage', 'مجهول'], ['surplus', 'زيادة'], ['expiry', 'منتهي']];
     const chips = h('div', { class: 'st-filter-chips' }, filters.map(([key, label]) =>
       h('button', { class: v.filter === key ? 'active' : '', 'data-st-filter': key, onclick: () => { v.filter = key; applyFilters(tab); } }, label)));
-    const cart = h('span', { class: 'st-cart-badge', title: 'كل جهاز لديه سلة مستقلة، والتقدم محسوب للجميع' },
-      h('span', { html: icon('user') }), `سلة ${cartName()}`, h('b', {}, fmt(selected.length)));
-    const toolbar = h('div', { class: 'st-toolbar' }, search.engine, mode, cart, chips);
+    const cartTabs = h('div', { class: 'st-cart-tabs', 'data-st-cart-tabs': '', role: 'group', 'aria-label': 'سلال الصيادلة المسجلة من الهواتف' });
+    const toolbar = h('div', { class: 'st-toolbar' }, search.engine, mode, chips);
 
     const tbody = h('tbody');
     const table = h('table', { class: 'tbl st-table' }, tableHead(), tbody);
     selected.forEach(({ line, p }, index) => tbody.append(annualRow(tab, doc, p, line, index)));
+    const foreignView = v.cartFilter !== 'all' && v.cartFilter !== cartId();
     const empty = h('div', { class: 'st-empty' },
       h('span', { class: 'st-empty-icon', html: icon('search') }),
-      h('b', {}, 'ابدأ بإضافة المواد حسب ترتيب الصيدلية'),
-      h('p', {}, 'ابحث بالاسم أو الباركود، ثم أضف المادة واكتب العدد الذي وجدته فعلاً.'),
-      h('button', { class: 'btn b', onclick: search.focus }, h('span', { html: icon('plus') }), 'إضافة أول مادة'));
+      h('b', {}, foreignView ? 'لا توجد مواد في هذه السلة بعد' : 'ابدأ بإضافة المواد حسب ترتيب الصيدلية'),
+      h('p', {}, foreignView ? 'عندما يجرد هذا الصيدلي مواد من هاتفه ستظهر هنا للعرض والإحصاء.' : 'ابحث بالاسم أو الباركود، ثم أضف المادة واكتب العدد الذي وجدته فعلاً.'),
+      foreignView ? null : h('button', { class: 'btn b', onclick: search.focus }, h('span', { html: icon('plus') }), 'إضافة أول مادة'));
     const filterEmpty = h('div', { class: 'st-filter-empty', 'data-st-filter-empty': '', hidden: true }, 'لا توجد مواد مطابقة لهذا الفلتر');
     const body = h('div', { class: 'page-body st-table-body' },
       h('div', { class: 'tbl-scroll st-table-scroll' }, table, empty, filterEmpty), summary);
-    page.append(toolbar, body);
+    page.append(toolbar, cartTabs, body);
     tab.el.append(page);
     tab.el.querySelectorAll('[data-st-actual],[data-st-single-actual]').forEach(node => {
       const fields = [...tab.el.querySelectorAll('input:not([type=password]):not([type=file]),select,textarea,[contenteditable="true"]')];
@@ -1224,20 +1365,21 @@ window.Stocktake = (() => {
     });
     applyFilters(tab);
     updateSummary(tab, doc);
-    if (!closed && !selected.length) setTimeout(() => { if (tab.el.isConnected) search.focus(); }, 80);
+    if (!closed && !foreignView && !selected.length) setTimeout(() => { if (tab.el.isConnected) search.focus(); }, 80);
   }
 
   function applyFilters(tab) {
     const v = view(tab), doc = v.docId && docById(v.docId);
     if (!doc) return;
-    const map = new Map((doc.lines || []).filter(l => lineCartId(l) === cartId()).map(l => [l.productId, l]));
+    const map = new Map(selectedLines(doc, v.cartFilter).map(l => [removedKey(l), l]));
     let visible = 0;
     tab.el.querySelectorAll('[data-st-row]').forEach(row => {
       const p = findProd(row.dataset.stRow);
       if (!p) { row.hidden = true; placeLockNotice(row); return; }
-      const show = matchesFilter(map.get(p.id), p, v.filter);
+      const line = map.get(`${row.dataset.stCart || cartId()}|${p.id}`);
+      const show = matchesFilter(line, p, v.filter);
       row.hidden = !show;
-      updateLockNotice(row, doc, map.get(p.id), p);
+      updateLockNotice(row, doc, line, p);
       if (show) visible++;
     });
     tab.el.querySelectorAll('[data-st-filter]').forEach(btn => btn.classList.toggle('active', btn.dataset.stFilter === v.filter));
@@ -1360,16 +1502,14 @@ window.Stocktake = (() => {
       else paint(tab);
       return;
     }
-    const expected = (doc.lines || []).filter(line => lineCartId(line) === cartId() && findProd(line.productId));
+    const expected = selectedLines(doc, v.cartFilter).filter(line => findProd(line.productId));
     const rows = [...tab.el.querySelectorAll('[data-st-row]')];
     if (rows.length !== expected.length) { paint(tab); return; }
     rows.forEach(row => {
       const p = findProd(row.dataset.stRow);
-      const line = p && lineOf(doc, p.id, cartId());
+      const line = p && lineOf(doc, p.id, row.dataset.stCart || cartId());
       if (line) { row.dataset.stCart = lineCartId(line); updateAnnualRow(row, doc, line, p); }
     });
-    const badge = tab.el.querySelector('.st-cart-badge b');
-    if (badge) badge.textContent = fmt(expected.length);
     updateSummary(tab, doc);
   }
 
@@ -1635,12 +1775,12 @@ window.Stocktake = (() => {
       if (node.dataset.historyField === undefined) return;
       values[index] = node.dataset.historyValue || '';
     });
-    return { year: v.year, docId: v.docId, mode: v.mode, filter: v.filter, query: v.query, singleProductId: v.singleProductId, values };
+    return { year: v.year, docId: v.docId, mode: v.mode, filter: v.filter, cartFilter: v.cartFilter, query: v.query, singleProductId: v.singleProductId, values };
   }
   async function restore(tab, saved) {
     const v = view(tab);
     if (!saved || typeof saved !== 'object') return;
-    ['year','docId','mode','filter','query','singleProductId'].forEach(key => { if (saved[key] !== undefined) v[key] = saved[key]; });
+    ['year','docId','mode','filter','cartFilter','query','singleProductId'].forEach(key => { if (saved[key] !== undefined) v[key] = saved[key]; });
     const doc = v.docId && docById(v.docId);
     if (!doc) { await render(tab); return; }
     renderCurrent(tab);

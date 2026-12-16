@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="ar" dir="rtl" data-theme="glass">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f2eee7">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="description" content="جرد صيدلية درب الشفاء من الهاتف، مرتبط بمسودة النظام الرئيسية.">
+  <title>الجرد · درب الشفاء</title>
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" href="./logo.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="./icon-192.png">
+  <link rel="stylesheet" href="./style.css">
+  <script defer src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+  <script defer src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+  <script defer src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+  <script defer src="./firebase-config.js"></script>
+  <script type="module" src="./app.mjs"></script>
+</head>
+<body>
+  <div id="demo-banner" class="demo-banner" hidden>معاينة محلية — بيانات تجريبية، بدون اتصال بالسستم</div>
+  <div class="shell">
+    <header class="topbar">
+      <div class="brand"><img class="app-logo" src="./logo.png" alt="شعار درب الشفاء" width="48" height="48"><div><span class="eyebrow">درب الشفاء</span><h1>الجرد</h1></div></div>
+      <div class="top-actions"><button id="install" class="icon-button" hidden aria-label="تثبيت التطبيق" title="تثبيت التطبيق"><svg viewBox="0 0 24 24"><path d="M12 3v12m-4-4 4 4 4-4M5 15v5h14v-5"/></svg></button><button id="theme" class="icon-button" aria-label="التبديل إلى المظهر الفاتح" title="المظهر"><svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 9 9c0-5-4-9-9-9Z"/><path d="M12 3v18"/></svg></button></div>
+    </header>
+    <div class="connection" role="status"><span id="connection-dot" class="status-dot"></span><span id="connection-text">جارِ الاتصال بالسحابة…</span><button id="retry" class="text-button" hidden>إعادة المحاولة</button></div>
+    <main>
+      <section id="login-view" class="login-view">
+        <div class="intro"><span class="section-kicker">من الرفّ إلى السستم</span><h2>كل مادة،<br><span>بعدّها الصحيح.</span></h2><p>جرد سريع من موبايلك، بسلتك الخاصة<br>ونفس مسودة الصيدلية.</p></div>
+        <form id="login-form" class="surface login-card">
+          <div class="section-heading"><h3>دخول الكادر</h3><span class="subtle">حسابك في السستم</span></div>
+          <label for="pharmacist-name">اسم الصيدلي</label><input id="pharmacist-name" class="name-input" type="text" autocomplete="name" required minlength="2" maxlength="60" dir="auto" placeholder="اكتب اسمك لاسترجاع سلتك" aria-describedby="name-help"><p id="name-help" class="small-note">نفس الاسم ونفس حساب الكادر يرجّعون موادك، حتى من هاتف آخر. استخدم اسمك الكامل إذا أسماء الكادر متشابهة.</p>
+          <label for="account">حساب الكادر في السستم</label><select id="account" required disabled><option value="">جارِ تحميل الحسابات…</option></select>
+          <label for="password">كلمة المرور</label><div class="password-field"><input id="password" type="password" autocomplete="current-password" required dir="auto" placeholder="كلمة مرور حسابك"><button id="show-password" type="button" class="text-button" aria-label="إظهار كلمة المرور">إظهار</button></div>
+          <p id="login-error" class="field-error" role="alert" hidden></p>
+          <button id="login-button" class="primary-button" type="submit" disabled>دخول إلى الجرد <span aria-hidden="true">←</span></button>
+        </form>
+        <p class="privacy-note">الأعداد تُحفظ في مسودة الجرد. اعتماد المخزون وإنهاء الجرد من السستم الأم فقط.</p>
+      </section>
+      <section id="workspace" hidden>
+        <div class="operator"><div><span class="eyebrow">أهلاً، <b id="operator-name"></b></span><h2>نبدأ من أي مادة؟</h2></div><button id="logout" class="text-button">خروج</button></div>
+        <div class="surface session-card"><div class="session-label"><span class="session-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M8 5H5v16h14V5h-3M8 3h8v4H8zM8 12h8M8 16h5"/></svg></span><div><label for="session">مسودة الجرد السنوي</label><select id="session" aria-describedby="session-help"></select></div></div><span id="session-status" class="tag">قيد العمل</span></div>
+        <p id="session-help" class="small-note">سلتك محفوظة باسمك ضمن حساب الكادر، والتقدّم مشترك. المادة المعدودة لا يدخلها صيدلي آخر.</p><p id="registration-error" class="field-error" role="alert" hidden></p><button id="register-retry" class="secondary-button" hidden>إعادة تسجيل سلتك</button>
+        <div id="no-session" class="surface empty-state" hidden><svg viewBox="0 0 24 24"><path d="M8 5H5v16h14V5h-3M8 3h8v4H8zM8 12h8M8 16h5"/></svg><h3>لا توجد مسودة جرد مفتوحة</h3><p>افتح الجرد السنوي في السستم الأم، وستظهر المسودة هنا تلقائياً.</p></div>
+        <div id="counting-area">
+          <section class="surface progress-card" aria-label="تقدّم الجرد"><div class="progress-top"><span>تقدّم الكادر</span><b id="progress-text">0 / 0 مادة</b></div><progress id="progress" max="1" value="0" aria-label="المواد المعدودة"></progress><div class="progress-bottom"><span>سلتك <b id="mine-count">0</b> مادة</span><span>قيمة الجرد <b id="total-value">0</b></span></div></section>
+          <nav class="view-tabs" aria-label="طريقة الجرد"><button id="tab-count" class="active" aria-selected="true">جرد مادة</button><button id="tab-cart" aria-selected="false"><span id="cart-name" class="personal-cart-name">سلتي</span> <span id="cart-badge">0</span></button></nav>
+          <section class="surface personal-summary" aria-label="إحصائيات سلتك"><span>قيمة موادك<b id="mine-value">0</b></span><span>المجهول في سلتك<b id="mine-shortage">0</b></span><span>الزيادة في سلتك<b id="mine-surplus">0</b></span><span>عدد موادك المعدودة<b id="mine-total">0</b></span></section>
+          <section id="count-view">
+            <div class="search-section"><label class="search-label" for="search">ابحث واختر العلاج</label><div class="search-field surface"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg><input id="search" type="search" autocomplete="off" enterkeyhint="search" role="combobox" aria-autocomplete="list" aria-controls="suggestions" aria-expanded="false" placeholder="أول حرفين من الاسم أو الباركود…"><button id="clear-search" class="icon-button" aria-label="مسح البحث" hidden>×</button></div><p id="search-hint" class="small-note">بحث فوري بالاسم التجاري، العلمي أو الباركود.</p><div id="suggestions" class="surface suggestions" role="listbox" aria-label="مقترحات العلاج" hidden></div></div>
+            <div id="selection-empty" class="selection-empty"><span class="empty-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m8 16 8-8M6 6a5.7 5.7 0 0 1 8 0l4 4a5.7 5.7 0 0 1-8 8l-4-4a5.7 5.7 0 0 1 0-8Z"/></svg></span><h3>المادة الأولى تبدأ بحرفين</h3><p>اختار العلاج، شوف معلوماته،<br>واكتب العدد الموجود فعلياً.</p></div>
+            <article id="product-card" class="surface product-card" hidden>
+              <div class="product-heading"><span class="medicine-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m8 16 8-8M6 6a5.7 5.7 0 0 1 8 0l4 4a5.7 5.7 0 0 1-8 8l-4-4a5.7 5.7 0 0 1 0-8Z"/></svg></span><div><span class="eyebrow">المادة المختارة</span><h3 id="product-name" dir="auto"></h3><p id="product-detail" dir="auto"></p></div><button id="close-product" class="icon-button" aria-label="إغلاق المادة">×</button></div>
+              <div id="lock-notice" class="lock-notice" role="alert" hidden></div>
+              <dl class="product-data"><div><dt>سعر الشراء</dt><dd id="purchase-price"></dd></div><div><dt>العدد في النظام</dt><dd id="system-quantity"></dd></div></dl>
+              <div class="expiry-summary"><span class="data-label">تاريخ الانتهاء</span><div id="expiry-chips" class="expiry-chips"></div></div>
+              <form id="count-form"><label for="actual" class="actual-label">العدد الفعلي <span id="unit-label"></span></label><div class="quantity-field"><input id="actual" type="text" inputmode="decimal" enterkeyhint="done" autocomplete="off" placeholder="اكتب العدد" aria-describedby="packing-help count-error"><button type="button" id="match-system" class="text-button">مطابق للنظام</button></div><p id="packing-help" class="packing-help"></p>
+                <div class="count-preview"><span>الفرق <b id="variance">—</b></span><span>مجموع الشراء <b id="purchase-total">—</b></span></div>
+                <details id="batch-editor" class="batch-editor"><summary>توزيع العدد على تواريخ الانتهاء <span id="batch-required"></span></summary><div id="batch-rows"></div><button type="button" id="add-batch" class="secondary-button">+ إضافة تاريخ</button><p id="batch-total" class="small-note"></p></details>
+                <div id="events-notice" class="events-notice" hidden><b>تغيّر المخزون بعد العد</b><p id="events-detail"></p><div class="event-actions"><button type="button" id="apply-events" class="secondary-button">احتساب التغيّر</button><button type="button" id="ignore-events" class="secondary-button">الإبقاء على عدّي</button></div></div>
+                <p id="count-error" class="field-error" role="alert" hidden></p><button id="save-count" class="primary-button" type="submit">حفظ العدد والانتقال للتالي <span aria-hidden="true">←</span></button><p class="save-note">حفظ مؤكّد في السحابة، بدون تعديل مخزون المبيعات.</p>
+              </form>
+            </article>
+          </section>
+          <section id="cart-view" hidden><div class="section-heading cart-heading"><h3 id="cart-title" class="personal-cart-name">المواد في سلتك</h3><span id="cart-description" class="subtle"></span></div><div id="cart-list"></div><p class="privacy-note">تقدر تراجع عدّك أو تعدله من هنا. الاعتماد النهائي من السستم الأم.</p></section>
+        </div>
+      </section>
+    </main>
+    <footer>درب الشفاء <span>·</span> جرد متزامن، عدّ مستقل</footer>
+  </div>
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  <dialog id="confirm-dialog"><form method="dialog"><h3 id="confirm-title"></h3><p id="confirm-message"></p><div class="dialog-actions"><button class="secondary-button" value="cancel">رجوع</button><button class="primary-button" value="confirm">تأكيد</button></div></form></dialog>
+</body>
+</html>

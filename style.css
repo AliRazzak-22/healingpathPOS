@@ -216,6 +216,13 @@ img{object-fit:cover}
 .sug-item .sug-stock{font-size:11px;font-weight:800;color:var(--muted);white-space:nowrap}
 .sug-item .sug-stock.low{color:var(--red)}
 .sug-lay{display:inline-block;margin-inline-start:8px;padding:2px 8px;border-radius:999px;background:#eef4ff;border:1px solid #cfdffb;color:#2f5fd0;font-size:10.5px;font-weight:900;vertical-align:middle;white-space:nowrap}
+.sug-item.sug-incart{background:var(--green-ghost);box-shadow:inset 3px 0 0 var(--green)}
+.sug-item.sug-incart .sug-lay{background:var(--green-ghost);border-color:var(--green-soft);color:var(--green)}
+.sug-item.sug-locked{cursor:not-allowed;background:var(--red-ghost);box-shadow:inset 3px 0 0 var(--red);opacity:.92}
+.sug-item.sug-locked:hover,.sug-item.sug-locked.sel{background:var(--red-ghost)}
+.sug-item.sug-locked .sug-ic{background:var(--red-ghost);color:var(--red);border-color:var(--red-soft)}
+.sug-item.sug-locked .sug-name small{color:var(--red)}
+.sug-item.sug-locked .sug-stock{color:var(--muted)}
 table.tbl tbody td.ds-cell{outline:2px solid var(--blue);outline-offset:-2px;background:var(--blue-soft)}
 .sug-empty{padding:22px;text-align:center;color:var(--muted);font-weight:800}
 /* جدول السلة */
@@ -2343,3 +2350,41 @@ table.tbl.cart-tbl.cart-grid tbody td.td-seq{
 .cart-grid .cart-expiry-input{width:100%;min-width:0;height:38px;padding:0 2px;border:0;outline:none;background:transparent;color:var(--cart-ink);font:inherit;font-size:12.5px;font-weight:800;text-align:center}
 .cart-grid td:has(.cart-expiry-input):focus-within{box-shadow:inset 0 0 0 2px var(--green),0 6px 16px -10px rgba(22,163,74,.4)}
 .cart-grid .row-act{justify-content:center}
+
+/* ═══════════════ الجرد السنوي — تبويبات سلال الصيادلة ═══════════════
+   شريط كبسولات زجاجي: «الكل» بلون الحبر، سلة هذا الجهاز زمردية،
+   وسلال الصيادلة الآخرين زرقاء للعرض فقط، مع عدّاد مواد لكل سلة. */
+.st-cart-tabs{display:flex;align-items:center;gap:6px;flex:none;flex-wrap:wrap;
+  background:color-mix(in srgb,var(--white) 82%,transparent);
+  border:1px solid var(--line);border-radius:14px;padding:6px;
+  box-shadow:var(--shadow-sm);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px)}
+.st-cart-tabs .st-cart-badge{cursor:pointer;border:1.5px solid var(--line);border-radius:99px;
+  background:var(--bg);color:var(--muted);padding:6px 12px;font-size:11px;font-weight:900;
+  transition:all var(--tr);max-width:220px}
+.st-cart-tabs .st-cart-badge [data-st-cart-name]{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.st-cart-tabs .st-cart-badge b{background:var(--white);color:inherit;border:1px solid var(--line)}
+.st-cart-tabs .st-cart-badge:hover{border-color:var(--blue-soft);background:var(--blue-ghost);color:var(--blue)}
+.st-cart-tabs .st-cart-badge.active{background:linear-gradient(140deg,var(--blue) 0%,var(--blue-2) 100%);
+  border-color:var(--blue);color:#fff;box-shadow:0 6px 16px -8px rgba(37,99,235,.55)}
+.st-cart-tabs .st-cart-badge.active b{background:rgba(255,255,255,.2);color:#fff;border-color:transparent}
+.st-cart-tabs .st-cart-badge[data-st-cart-filter="all"].active{background:linear-gradient(140deg,var(--ink) 0%,#334155 100%);border-color:var(--ink);box-shadow:0 6px 16px -8px rgba(15,23,42,.5)}
+.st-owner{color:var(--blue)!important;font-weight:800!important}
+.st-row.is-foreign td{background:color-mix(in srgb,var(--blue-ghost) 62%,transparent)}
+.st-row.is-foreign:hover td{background:color-mix(in srgb,var(--blue-ghost) 88%,transparent)}
+.st-row.is-foreign td:first-child{box-shadow:inset 3px 0 0 var(--blue-soft)}
+.st-row.is-foreign .st-qty-input{background:var(--bg);color:var(--muted);border-style:dashed;border-color:var(--blue-soft)}
+.st-row.is-foreign .st-actual small{color:var(--blue)}
+.st-row.is-foreign.is-locked td{background:color-mix(in srgb,var(--red-ghost) 58%,transparent)}
+.sug-empty.sug-locked{color:var(--red);background:var(--red-ghost);border-radius:12px;margin:6px;font-size:11.5px;line-height:1.8}
+@media (max-width:700px){
+  .st-add-engine .search-hint{display:none}
+  .st-suggestions .sug-item{gap:8px;padding:9px 10px}
+  .st-suggestions .sug-item .sug-ic{width:30px;height:30px;border-radius:9px}
+  .st-suggestions .sug-price{display:none}
+  .st-suggestions .sug-name{font-size:12.5px}
+  .st-suggestions .sug-name small{white-space:normal}
+  .st-cart-tabs{width:100%;overflow-x:auto;flex-wrap:nowrap;scrollbar-width:thin;scrollbar-color:var(--blue-soft) transparent}
+  .st-cart-tabs::-webkit-scrollbar{height:5px}
+  .st-cart-tabs::-webkit-scrollbar-thumb{background:var(--blue-soft);border-radius:99px}
+  .st-cart-tabs .st-cart-badge{flex:none}
+}
