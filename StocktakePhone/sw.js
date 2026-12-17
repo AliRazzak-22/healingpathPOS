@@ -1,4 +1,4 @@
-const CACHE = 'stocktake-phone-v2';
+const CACHE = 'stocktake-phone-v3';
 const SHELL = ['./', './index.html', './style.css', './app.mjs', './core.mjs', './data.mjs', './firebase-config.js', './manifest.webmanifest', './logo.svg', './logo.png', './icon-192.png', './icon-512.png'];
 const SDK = ['firebase-app-compat.js', 'firebase-auth-compat.js', 'firebase-database-compat.js'].map(name => `https://www.gstatic.com/firebasejs/10.12.2/${name}`);
 self.addEventListener('install', event => {

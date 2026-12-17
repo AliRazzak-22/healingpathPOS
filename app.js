@@ -566,7 +566,7 @@ function queueSaveRefresh() {
   clearTimeout(saveRefreshTimer);
   saveRefreshTimer = setTimeout(() => { saveRefreshTimer = 0; refreshActiveTab(); }, 60);
 }
-async function save(storeName, obj) {
+async function save(storeName, obj, options = {}) {
   if (storeName === 'stocktakes' && typeof Sync !== 'undefined' && typeof Sync.mergeStocktakeDocs === 'function') {
     obj.updatedAt = Date.now();
     const current = state.stocktakes.find(d => d.id === obj.id && d.type === 'annual');
@@ -575,17 +575,59 @@ async function save(storeName, obj) {
       obj = current;
     } else Sync.normalizeStocktake(obj);
   } else obj.updatedAt = Date.now();
-  const nextObj = obj;
-  const previous = await DB.get(storeName, obj.id);
-  await DB.put(storeName, nextObj);
-  const coll = state[{accounts:'accounts',products:'products',sales:'sales',purchases:'purchases',suppliers:'suppliers',payments:'payments',customers:'customers',bonuses:'bonuses',wastes:'wastes',stocktakes:'stocktakes'}[storeName] || 'settings'];
-  if (Array.isArray(coll)) {
-    const i = coll.findIndex(x => x.id === nextObj.id);
-    if (i >= 0) coll[i] = nextObj; else coll.push(nextObj);
+  const nextObj = storeName === 'products' ? JSON.parse(JSON.stringify(obj)) : obj;
+  let release, locks, lock, snapshots, observed;
+  if (storeName === 'products') {
+    locks = save.productLocks ||= new Map();
+    snapshots = save.productSnapshots ||= new Map();
+    const pending = locks.get(obj.id), snapshot = snapshots.get(obj.id);
+    observed = snapshot ? Promise.resolve(snapshot) : DB.get('products', obj.id);
+    lock = new Promise(resolve => { release = resolve; });
+    locks.set(obj.id, lock);
+    snapshots.set(obj.id, JSON.parse(JSON.stringify(nextObj)));
+    await pending;
+  }
+  try {
+    const beforeEdit = observed ? await observed : null;
+    const previous = await DB.get(storeName, obj.id);
+    if (storeName === 'products' && previous && !nextObj.deleted) {
+      const round = value => Math.round(value * 100) / 100;
+      const baseline = beforeEdit || previous;
+      const delta = round((+nextObj.stockBase || 0) - (+baseline.stockBase || 0));
+      const deltaValue = round((+nextObj.purchaseValueBase || 0) - (+baseline.purchaseValueBase || 0));
+      const logs = new Set((previous.stockLog || []).map(entry => JSON.stringify(entry)));
+      const log = (nextObj.stockLog || []).filter(entry => !logs.has(JSON.stringify(entry)) && Math.abs(+entry.delta || 0) > 0.005).at(-1);
+      const movements = new Map([...(previous.stocktakeMovements || []), ...(nextObj.stocktakeMovements || [])].map(event => [event.key, event]));
+      const before = Sync.productBatches(baseline), after = Sync.productBatches(nextObj);
+      const expiries = new Set([...before, ...after].map(batch => batch.expiry || ''));
+      const batchChanges = [...expiries].map(expiry => ({
+        id: after.find(batch => (batch.expiry || '') === expiry)?.id || before.find(batch => (batch.expiry || '') === expiry)?.id || '*', expiry,
+        deltaBase: round(after.filter(batch => (batch.expiry || '') === expiry).reduce((sum, batch) => sum + (+batch.qtyBase || 0), 0) - before.filter(batch => (batch.expiry || '') === expiry).reduce((sum, batch) => sum + (+batch.qtyBase || 0), 0)),
+      })).filter(batch => Math.abs(batch.deltaBase) > 0.005);
+      const duplicate = options.movementKey && movements.has(options.movementKey);
+      nextObj.stockBase = round((+previous.stockBase || 0) + (duplicate ? 0 : delta));
+      nextObj.purchaseValueBase = round((+previous.purchaseValueBase || 0) + (duplicate ? 0 : deltaValue));
+      if (baseline.stockBase !== previous.stockBase || duplicate) Sync.applyProductBatchChanges(nextObj, duplicate ? [] : batchChanges, previous);
+      if (Math.abs(delta) > 0.005 && !duplicate) {
+        const key = options.movementKey || `move:${uid()}`;
+        movements.set(key, { key, ts: nextObj.updatedAt, deltaBase: delta, deltaValueBase: deltaValue, batchChanges, stocktake: !!options.stocktake || log?.kind === 'stocktake', kind: log?.note || 'حركة مخزون', beforeBase: +previous.stockBase || 0, afterBase: +nextObj.stockBase || 0 });
+      }
+      nextObj.stocktakeMovements = [...movements.values()];
+      obj.stocktakeMovements = nextObj.stocktakeMovements;
+    }
+    await DB.put(storeName, nextObj);
+    const coll = state[{accounts:'accounts',products:'products',sales:'sales',purchases:'purchases',suppliers:'suppliers',payments:'payments',customers:'customers',bonuses:'bonuses',wastes:'wastes',stocktakes:'stocktakes'}[storeName] || 'settings'];
+    if (Array.isArray(coll)) {
+      const i = coll.findIndex(x => x.id === nextObj.id);
+      if (i >= 0) coll[i] = nextObj; else coll.push(nextObj);
     } else if (storeName === 'settings') state.settings = nextObj;
-  Sync.push(storeName, nextObj, previous);
-  queueSaveRefresh(); // تحديث مجمّع للعمليات المتتالية بدل إعادة رسم كل حفظ
-  return nextObj;
+    Sync.push(storeName, nextObj, previous);
+    if (storeName === 'products' && !options.stocktake && window.Stocktake) await window.Stocktake.noteProductChange(nextObj, previous);
+    queueSaveRefresh();
+    return nextObj;
+  } finally {
+    if (release) { if (locks.get(obj.id) === lock) { locks.delete(obj.id); snapshots.delete(obj.id); } release(); }
+  }
 }
 
 /* ───────────────────────── 5) مزامنة Firebase ─────────────────────────
@@ -731,6 +773,97 @@ const Sync = {
     return d;
   },
   stocktakeLineTime(line) { return Math.max(+line.updatedAt || 0, +line.countedAt || 0, +line.appliedAt || 0); },
+  productBatches(product) {
+    return (product.batches?.length ? product.batches : [{ id: '*', expiry: product.expiry || '', qtyBase: Math.max(0, +product.stockBase || 0) }]).map(batch => ({ ...batch }));
+  },
+  applyProductBatchChanges(product, changes, source = product) {
+    const round = value => Math.round(value * 100) / 100;
+    const batches = this.productBatches(source);
+    for (const change of changes) {
+      let batch = batches.find(batch => (batch.expiry || '') === (change.expiry || ''));
+      if (!batch) { batch = { id: change.id, expiry: change.expiry || '', qtyBase: 0 }; batches.push(batch); }
+      batch.qtyBase = round((+batch.qtyBase || 0) + (+change.deltaBase || 0));
+    }
+    const active = batches.filter(batch => batch.qtyBase > 0.005).sort((x, y) => String(x.expiry || '9999-12').localeCompare(String(y.expiry || '9999-12')));
+    let excess = round(active.reduce((sum, batch) => sum + batch.qtyBase, 0) - Math.max(0, +product.stockBase || 0));
+    for (const batch of active) {
+      if (excess <= 0.005) break;
+      const cut = Math.min(batch.qtyBase, excess);
+      batch.qtyBase = round(batch.qtyBase - cut);
+      excess = round(excess - cut);
+    }
+    if (excess < -0.005) {
+      if (!active.length) active.push({ id: '*', expiry: product.expiry || '', qtyBase: 0 });
+      active.at(-1).qtyBase = round(active.at(-1).qtyBase - excess);
+    }
+    const retained = active.filter(batch => batch.qtyBase > 0.005);
+    product.batches = retained.length > 1 ? retained : [];
+    product.expiry = retained[0]?.expiry ?? product.expiry ?? '';
+  },
+  mergeProductDocs(a, b) {
+    const local = a == null ? null : this.hydrate('products', JSON.parse(JSON.stringify(a)));
+    const remote = b == null ? null : this.hydrate('products', JSON.parse(JSON.stringify(b)));
+    if (!local || !remote) return local || remote;
+    const localNewer = (+local.updatedAt || 0) !== (+remote.updatedAt || 0)
+      ? (+local.updatedAt || 0) > (+remote.updatedAt || 0) : JSON.stringify(local) >= JSON.stringify(remote);
+    const chosen = localNewer ? local : remote, other = localNewer ? remote : local;
+    const merged = { ...other, ...chosen }, round = value => Math.round(value * 100) / 100;
+    const known = new Set((chosen.stocktakeMovements || []).map(event => event.key));
+    const events = new Map([...(other.stocktakeMovements || []), ...(chosen.stocktakeMovements || [])].map(event => [event.key, event]));
+    const missing = [...events.values()].filter(event => !known.has(event.key));
+    merged.stocktakeMovements = [...events.values()].sort((x, y) => (+x.ts || 0) - (+y.ts || 0) || String(x.key).localeCompare(String(y.key)));
+    if (missing.length) {
+      merged.stockBase = round((+chosen.stockBase || 0) + missing.reduce((sum, event) => sum + (+event.deltaBase || 0), 0));
+      merged.purchaseValueBase = round(Math.max(0, (+chosen.purchaseValueBase || 0) + missing.reduce((sum, event) => sum + (+event.deltaValueBase || 0), 0)));
+      if (merged.stockBase > 0 && merged.purchaseValueBase > 0) merged.purchasePriceTop = round(merged.purchaseValueBase / merged.stockBase * (merged.units || []).reduce((factor, unit) => factor * (+unit.perNext || 1), 1));
+      if (missing.some(event => event.batchChanges?.length)) this.applyProductBatchChanges(merged, missing.flatMap(event => event.batchChanges || []), chosen);
+    }
+    merged.stockLog = [...new Map([...(other.stockLog || []), ...(chosen.stockLog || [])].map(entry => [JSON.stringify(entry), entry])).values()].sort((x, y) => (+x.ts || 0) - (+y.ts || 0) || JSON.stringify(x).localeCompare(JSON.stringify(y)));
+    return merged;
+  },
+  async applyProductState(cloud) {
+    const locks = save.productLocks ||= new Map(), snapshots = save.productSnapshots ||= new Map();
+    const pending = locks.get(cloud.id), observed = snapshots.get(cloud.id) || state.products.find(product => product.id === cloud.id);
+    let release;
+    const lock = new Promise(resolve => { release = resolve; });
+    locks.set(cloud.id, lock);
+    if (observed) snapshots.set(cloud.id, JSON.parse(JSON.stringify(observed)));
+    await pending;
+    try {
+      const local = await DB.get('products', cloud.id), merged = this.mergeProductDocs(local, cloud);
+      if (JSON.stringify(local) === JSON.stringify(merged)) return merged;
+      await ActionHistory.silentCall(() => DB.put('products', merged));
+      const i = state.products.findIndex(product => product.id === cloud.id);
+      if (i >= 0) state.products[i] = merged; else state.products.push(merged);
+      if (window.Stocktake) await window.Stocktake.noteProductChange(merged, local);
+      this._dirty();
+      return merged;
+    } finally {
+      if (locks.get(cloud.id) === lock) { locks.delete(cloud.id); snapshots.delete(cloud.id); }
+      release();
+    }
+  },
+  reconcileStocktakeLine(line) {
+    const base = line.movementBase;
+    if (!base || !line.counted || line.actualQty == null) return;
+    const known = new Set(Array.isArray(base.keys) ? base.keys : Object.values(base.keys || {}));
+    const delta = (line.saleEvents || []).reduce((sum, event) => sum + (event.action === 'auto' && !known.has(event.key) ? +event.deltaBase || 0 : 0), 0);
+    const round = value => Math.round(value * 100) / 100;
+    const before = line.actualQty;
+    line.actualQty = round(Math.max(0, base.actual + delta));
+    line.systemAtCount = round(Math.max(0, base.system + delta));
+    const applied = line.appliedMovementBase || (base.applied == null ? null : { actual: base.applied, keys: [...known] });
+    if (applied) {
+      const appliedKeys = new Set(Array.isArray(applied.keys) ? applied.keys : Object.values(applied.keys || {}));
+      const appliedDelta = (line.saleEvents || []).reduce((sum, event) => sum + (event.action === 'auto' && !appliedKeys.has(event.key) ? +event.deltaBase || 0 : 0), 0);
+      line.appliedActual = round(Math.max(0, applied.actual + appliedDelta));
+    }
+    if (Math.abs(before - line.actualQty) > 0.005) {
+      line.pendingExpiries = [];
+      line.pendingExpirySet = false;
+      line.batchPromptKey = '';
+    }
+  },
   stocktakeLineNewer(a, b) {
     const at = this.stocktakeLineTime(a), bt = this.stocktakeLineTime(b);
     if (at !== bt) return at > bt;
@@ -750,7 +883,7 @@ const Sync = {
       line.cartId = String(line.cartId || doc.createdByDevice || 'legacy');
       line.updatedAt = this.stocktakeLineTime(line);
       const key = `${line.cartId}|${line.productId}`;
-      if (+doc.removedLines[key] > this.stocktakeLineTime(line)) return;
+      if (doc.carts[line.cartId]?.deletedAt || +doc.removedLines[key] > this.stocktakeLineTime(line)) return;
       const previous = lines.get(key);
       if (!previous || this.stocktakeLineNewer(line, previous)) lines.set(key, line);
     });
@@ -785,6 +918,7 @@ const Sync = {
       });
     });
     all.forEach(line => {
+      this.reconcileStocktakeLine(line);
       const key = `${line.cartId}|${line.productId}`;
       if (+doc.removedLines[key] <= this.stocktakeLineTime(line)) delete doc.removedLines[key];
     });
@@ -821,6 +955,8 @@ const Sync = {
       merged.carts[id] = lc && rc
         ? (+lc.updatedAt || 0) >= (+rc.updatedAt || 0) ? { ...rc, ...lc } : { ...lc, ...rc }
         : lc || rc;
+      const deleted = (+lc?.deletedAt || 0) >= (+rc?.deletedAt || 0) ? lc : rc;
+      if (deleted?.deletedAt) Object.assign(merged.carts[id], { deletedAt: deleted.deletedAt, deletedBy: deleted.deletedBy });
     });
     merged.removedLines = {};
     const removedKeys = new Set([...Object.keys(local.removedLines || {}), ...Object.keys(remote.removedLines || {})]);
@@ -844,7 +980,8 @@ const Sync = {
         });
       }
       if (+older.appliedAt > +chosen.appliedAt) {
-        ['appliedActual', 'appliedStock', 'appliedAt'].forEach(key => { combined[key] = older[key]; });
+        ['appliedActual', 'appliedStock', 'appliedAt', 'appliedMovementBase', 'appliedRevision'].forEach(key => { combined[key] = older[key]; });
+        if (!combined.appliedMovementBase && older.appliedActual != null) combined.appliedMovementBase = { actual: older.appliedActual, keys: older.movementBase?.keys || (older.saleEvents || []).filter(event => event.handled).map(event => event.key) };
       }
       const events = new Map();
       [...(older.saleEvents || []), ...(chosen.saleEvents || [])].forEach(event => {
@@ -878,10 +1015,13 @@ const Sync = {
   /* RTDB لا يحفظ المصفوفات الفارغة ويحوّل بعضها لكائنات → إعادتها لشكلها الأصلي */
   hydrate(store, d) {
     if (!d || typeof d !== 'object') return d;
-      const keys = { products: ['barcodes', 'units', 'stockLog', 'batches'], sales: ['items'], suppliers: ['openingDebtHistory'], purchases: ['items', 'papers', 'reconciliationDecisions'], payments: ['papers'], bonuses: ['meltedLog'], wastes: ['items'], stocktakes: ['lines'], settings: ['unitNames', 'formNames', 'companies', 'drHidden'] }[store] || [];
+      const keys = { products: ['barcodes', 'units', 'stockLog', 'batches', 'stocktakeMovements'], sales: ['items'], suppliers: ['openingDebtHistory'], purchases: ['items', 'papers', 'reconciliationDecisions'], payments: ['papers'], bonuses: ['meltedLog'], wastes: ['items'], stocktakes: ['lines'], settings: ['unitNames', 'formNames', 'companies', 'drHidden'] }[store] || [];
     keys.forEach(k => {
       if (d[k] == null) d[k] = [];
       else if (!Array.isArray(d[k])) d[k] = Object.values(d[k]);
+    });
+    if (store === 'products') (d.stocktakeMovements || []).forEach(event => {
+      if (event.batchChanges != null && !Array.isArray(event.batchChanges)) event.batchChanges = Object.values(event.batchChanges);
     });
     if (store === 'purchases' && d.debtEvidenceRef && typeof d.debtEvidenceRef === 'object') {
       ['images', 'rawReads'].forEach(k => {
@@ -940,6 +1080,10 @@ const Sync = {
           if (current && !this.scanAliasNewer(doc, current)) return current;
           return doc;
         });
+      } else if (entry.store === 'products' && typeof ref.transaction === 'function') {
+        const result = await ref.transaction(current => this.mergeProductDocs(current, doc));
+        const cloud = this.hydrate('products', this.txValue(result));
+        await this.applyProductState(cloud);
       } else if (entry.store === 'stocktakes' && typeof ref.transaction === 'function') {
         const result = await ref.transaction(current => this.mergeStocktakeDocs(current, doc));
         const cloud = this.hydrate('stocktakes', this.txValue(result));
@@ -996,6 +1140,7 @@ const Sync = {
       const apply = snap => this._q(async () => {
         const remote = this.hydrate(coll, snap.val());
         if (!remote || !remote.id) return;
+        if (coll === 'products') { await this.applyProductState(remote); return; }
         const local = await DB.get(coll, remote.id);
         const next = coll === 'stocktakes' ? this.mergeStocktakeDocs(local, remote) : coll === 'suppliers' ? this.mergeSupplierDocs(local, remote) : remote;
         const stale = coll === 'stocktakes' || coll === 'suppliers'
@@ -1005,8 +1150,10 @@ const Sync = {
             : (remote.updatedAt || 0) <= ((local && local.updatedAt) || 0);
         if (local && stale) return;
         await ActionHistory.silentCall(() => DB.put(coll, next));
-        if (coll === 'stocktakes') this.applyStocktakeState(next);
-        else {
+        if (coll === 'stocktakes') {
+          this.applyStocktakeState(next);
+          if (window.Stocktake) await window.Stocktake.reconcileStockChanges(next);
+        } else {
           const arr = state[coll], i = arr.findIndex(x => x.id === next.id);
           if (i >= 0) arr[i] = next; else arr.push(next);
         }
@@ -1037,7 +1184,7 @@ const Sync = {
     if (!this.ready) return { ok: 0, fail: 0, code: 'not-ready' };
     const jobs = [];
     for (const coll of this.COLLECTIONS) {
-      if (coll === 'stocktakes') continue;
+      if (coll === 'stocktakes' || coll === 'products') continue;
       for (const d of state[coll]) jobs.push([this.path(coll, d.id), this.cloudDoc(coll, d)]);
     }
     jobs.push([this.path('settings'), this.cloudDoc('settings', state.settings)]);
@@ -1047,6 +1194,15 @@ const Sync = {
       chunk.forEach(([p, d]) => { upd[p] = d; });
       try { await this._race(this.db.ref().update(upd), 'upload', 60000); ok += chunk.length; }
       catch (e) { fail += chunk.length; if (!code) { code = e.code || e.message || 'unknown'; console.warn('uploadAll failed:', e); } }
+    }
+    for (const doc of state.products) {
+      try {
+        const ref = this.db.ref(this.path('products', doc.id));
+        const result = await this._race(ref.transaction(current => this.mergeProductDocs(current, doc)), 'upload', 60000);
+        const cloud = this.hydrate('products', this.txValue(result));
+        await this.applyProductState(cloud);
+        ok++;
+      } catch (e) { fail++; if (!code) { code = e.code || e.message || 'unknown'; console.warn('uploadAll product failed:', e); } }
     }
     for (const doc of state.stocktakes) {
       try {
@@ -1083,14 +1239,17 @@ function syncErrorText(e) {
 }
 
 /* ───────────────────────── 6) التنبيهات والمودالات ───────────────────────── */
-function toast(msg, type = 'g') {
+function toast(msg, type = 'g', duration = 3400, side = false) {
   const icons = { g: 'check', r: 'warn', b: 'refresh' };
   const t = h('div', { class: `toast ${type}` },
     h('span', { class: 'toast-ic', html: icon(icons[type] || 'check') }),
     h('span', { class: 'toast-msg' }, msg),
     h('i', { class: 'toast-bar' }));
-  $('#toast-root').append(t);
-  setTimeout(() => { t.classList.add('out'); setTimeout(() => t.remove(), 450); }, 3400);
+  let root = $(side ? '#st-toast-root' : '#toast-root');
+  if (!root && side) { root = h('div', { id: 'st-toast-root', role: 'status', 'aria-live': 'polite' }); document.body.append(root); }
+  t.querySelector('.toast-bar').style.animationDuration = `${duration}ms`;
+  root.append(t);
+  setTimeout(() => { t.classList.add('out'); setTimeout(() => t.remove(), 450); }, duration);
 }
 function openModal({ title, icon: ic = 'box', body, actions = [], wide = false, xwide = false, onClose = null, noPad = false }) {
   const root = $('#modal-root');
@@ -1799,7 +1958,7 @@ async function notifyStocktakeChange(meta, before) {
     if (Math.abs(delta) > 0.004) changes.push({ productId: id, beforeBase: oldStock, afterBase: newStock, deltaBase: delta });
   }
   if (!changes.length) return;
-  try { await window.Stocktake.noteStockChange({ ...meta, changes }); }
+  try { for (const item of changes) await window.Stocktake.noteProductChange(findProd(item.productId)); }
   catch (e) { console.warn('stocktake stock-change:', e); }
 }
 function smallUnitName(p) { return p.units[p.units.length - 1].name; }
@@ -4064,7 +4223,7 @@ function renderProductForm(tab) {
       const rt = tabs.find(t => t.id === P.returnTab);
       if (rt && (rt.type === 'purchase' || rt.type === 'pos' || rt.type === 'stocktake')) {
         if (!P.editOnly && rt.type === 'purchase') addPurchaseItem(rt, f, 1);
-        closeTab(tab.id); activateTab(rt.id); restoreCartView(rt); renderSideNav(); return;
+        await closeTab(tab.id); return;
       }
     }
     if (P.onSavedGo) { closeTab(tab.id); openTab(P.onSavedGo); renderSideNav(); return; }

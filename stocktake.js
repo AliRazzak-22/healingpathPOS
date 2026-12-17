@@ -1,5 +1,8 @@
 window.Stocktake = (() => {
   const views = new WeakMap();
+  let closeCartMenu = null;
+  const notify = (message, type = 'b') => toast(message, type, 5000, true);
+  const isManager = () => me()?.role === 'admin';
   const r2 = v => Math.round((+v || 0) * 100) / 100;
   const cleanQty = v => String(v ?? '')
     .replace(/[٠-٩]/g, d => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
@@ -47,7 +50,11 @@ window.Stocktake = (() => {
   };
   const countedElsewhere = (doc, productId) => linesOf(doc, productId).find(line =>
     lineCartId(line) !== cartId() && line.counted && line.actualQty != null) || null;
-  const canEditLine = (doc, line) => doc.status === 'draft'
+  const cartOwnedByOther = doc => {
+    const cart = (doc.carts || {})[cartId()], acc = me();
+    return !!(cart && cart.userId && acc && acc.id && cart.userId !== acc.id);
+  };
+  const canEditLine = (doc, line) => doc.status === 'draft' && !cartOwnedByOther(doc)
     && (!line || lineCartId(line) === cartId()) && !(line && lockedBy(doc, line));
   const ownerName = (doc, owner, line) => {
     const current = line || selectedLines(doc, owner)[0];
@@ -58,7 +65,7 @@ window.Stocktake = (() => {
     const selected = new Map();
     (doc.lines || []).forEach(line => {
       if (!line || !findProd(line.productId) || lineRemoved(doc, line)
-        || (doc.carts || {})[lineCartId(line)]?.migratedTo) return;
+        || (doc.carts || {})[lineCartId(line)]?.migratedTo || (doc.carts || {})[lineCartId(line)]?.deletedAt) return;
       if (owner != null && owner !== 'all' && lineCartId(line) !== String(owner)) return;
       const key = removedKey(line), previous = selected.get(key);
       if (!previous || lineTime(line) > lineTime(previous)) selected.set(key, line);
@@ -68,7 +75,7 @@ window.Stocktake = (() => {
   function annualCarts(doc) {
     const carts = new Map();
     const add = (id, line) => {
-      if (!(doc.carts || {})[id]?.migratedTo && !carts.has(id)) carts.set(id, { id, name: ownerName(doc, id, line) });
+      if (!(doc.carts || {})[id]?.migratedTo && !(doc.carts || {})[id]?.deletedAt && !carts.has(id)) carts.set(id, { id, name: ownerName(doc, id, line) });
     };
     add(cartId());
     Object.keys(doc.carts || {}).forEach(id => add(id));
@@ -114,6 +121,7 @@ window.Stocktake = (() => {
     const id = cartId(), acc = me();
     doc.carts = doc.carts || {};
     const previous = doc.carts[id] || {};
+    if (previous.userId && acc && acc.id && previous.userId !== acc.id) return;
     const userId = acc && acc.id || previous.userId || '';
     const name = cartName();
     const changed = !previous.id || previous.deviceId !== id || previous.userId !== userId || previous.name !== name;
@@ -216,64 +224,64 @@ window.Stocktake = (() => {
       : (type === 'return' ? 'إرجاع بيع' : 'بيع');
     return operation === 'edit' ? `تعديل ${label}` : operation === 'delete' ? `حذف ${label}` : label;
   };
-  const stockEventMeta = (doc, store, operation, version, ts) => ({
-    key: stockEventKey(store, doc.id, operation, version), store, docId: doc.id,
-    kind: operationLabel(store, doc.type, operation), operation, version: +version || 1,
-    listNum: doc.listNum || (store === 'sales' ? String(doc.id || '').replace(/[^0-9a-zA-Z]/g, '').slice(-6).toUpperCase() : ''),
-    party: store === 'purchases' ? doc.supplierName || '' : doc.customerName || '',
-    ts: +ts || 0,
-  });
-  const documentDelta = (store, type, items) => {
-    const sign = store === 'sales' ? (type === 'sale' ? -1 : 1) : (type === 'purchase' ? 1 : -1);
-    const deltas = new Map();
-    (items || []).forEach(it => {
-      if (!it.productId) return;
-      const p = findProd(it.productId);
-      const fallback = p ? qty(it.qty) * unitFactor(p, Math.max(0, Math.min(p.units.length - 1, +it.unitIdx || 0))) : qty(it.qty);
-      deltas.set(it.productId, (deltas.get(it.productId) || 0) + sign * qty(it.qtyBase != null ? it.qtyBase : fallback));
-    });
-    return deltas;
-  };
 
-  async function reconcileStockChanges(doc) {
-    if (!doc || doc.status !== 'draft') return false;
-    const events = [];
-    for (const store of ['sales', 'purchases']) {
-      (state[store] || []).forEach(source => {
-        if (!source || !source.id) return;
-        if (source.deleted) {
-          events.push({ doc: source, store, operation: 'delete', version: source.version, ts: source.deletedAt || source.updatedAt, oldItems: source.items, newItems: [] });
-          return;
-        }
-        const first = (source.versions || [])[0];
-        const initialItems = source.versions && source.versions.length ? first && first.items || [] : source.items;
-        events.push({ doc: source, store, operation: 'create', version: 1, ts: source.ts, oldItems: [], newItems: initialItems });
-        if (+source.version > 1 && +source.editedAt) {
-          const previous = (source.versions || []).at(-1);
-          events.push({ doc: source, store, operation: 'edit', version: source.version, ts: source.editedAt, oldItems: previous && previous.items || [], newItems: source.items });
-        }
-      });
+  function resetMovementBase(line) {
+    const keys = (line.saleEvents || []).filter(event => event.handled).map(event => event.key);
+    line.movementBase = { actual: qty(line.actualQty), system: qty(line.systemAtCount), applied: line.appliedActual == null ? null : qty(line.appliedActual), keys };
+    if (line.appliedActual != null) line.appliedMovementBase = { actual: qty(line.appliedActual), keys: [...keys] };
+  }
+
+  function adjustPending(line, p) {
+    const events = pendingEvents(line);
+    if (!events.length) return false;
+    if (!line.movementBase) resetMovementBase(line);
+    const before = qty(line.actualQty), at = Date.now();
+    events.forEach(event => Object.assign(event, { handled: true, handledAt: at, action: 'auto' }));
+    Sync.reconcileStocktakeLine(line);
+    if (line.pendingExpirySet && Math.abs(before - qty(line.actualQty)) > 0.005) {
+      line.pendingExpiries = [];
+      line.pendingExpirySet = false;
+      line.batchPromptKey = '';
     }
+    line.updatedAt = at;
+    const kinds = [...new Set(events.map(event => event.kind || 'حركة مخزون'))].join('، ');
+    notify(`«${p.brandName}»: ${kinds}؛ تم تحديث العدد الفعلي تلقائياً من ${fmt(before)} إلى ${fmt(line.actualQty)} ${smallUnitName(p)}.`, 'b');
+    return true;
+  }
+
+  async function reconcileStockChanges(doc, productId) {
+    if (!doc || doc.status !== 'draft') return false;
     let changed = false;
-    (doc.lines || []).forEach(line => {
-      if (!line.counted || !line.countedAt) return;
-      const known = new Set((line.saleEvents || []).map(e => e.key));
-      events.forEach(entry => {
-        if (!entry.ts || +entry.ts < line.countedAt) return;
-        const meta = stockEventMeta(entry.doc, entry.store, entry.operation, entry.version, entry.ts);
-        if (known.has(meta.key)) return;
-        const before = documentDelta(entry.store, entry.doc.type, entry.oldItems);
-        const after = documentDelta(entry.store, entry.doc.type, entry.newItems);
-        const delta = r2((after.get(line.productId) || 0) - (before.get(line.productId) || 0));
-        if (Math.abs(delta) < 0.005) return;
-        line.saleEvents.push({ ...meta, deltaBase: delta, qtyBase: Math.abs(delta), beforeBase: null, afterBase: null, handled: false, action: '' });
-        line.updatedAt = Date.now();
-        known.add(meta.key);
-        changed = true;
-      });
-    });
-    if (changed) await ActionHistory.silent(() => save('stocktakes', doc));
+    const lines = productId == null ? selectedLines(doc) : linesOf(doc, productId).filter(line => !doc.carts?.[lineCartId(line)]?.deletedAt && !doc.carts?.[lineCartId(line)]?.migratedTo);
+    for (const line of lines) {
+      const p = findProd(line.productId);
+      if (!p || !line.counted || !line.countedAt || lockedBy(doc, line)) continue;
+      line.saleEvents = line.saleEvents || [];
+      const known = new Set(line.saleEvents.map(event => event.key));
+      for (const event of p.stocktakeMovements || []) {
+        if (event.stocktake || +event.ts < line.countedAt || known.has(event.key)) continue;
+        line.saleEvents.push({ ...event, handled: false });
+        known.add(event.key);
+      }
+      if (adjustPending(line, p)) changed = true;
+    }
+    if (changed) { doc.updatedAt = Date.now(); await ActionHistory.silent(() => save('stocktakes', doc)); }
     return changed;
+  }
+
+  async function noteProductChange(p, previous) {
+    if (!p || p.deleted) return;
+    const currentKeys = new Set((previous?.stocktakeMovements || []).map(event => event.key));
+    const hasNew = (p.stocktakeMovements || []).some(event => !currentKeys.has(event.key));
+    const delta = previous ? r2((+p.stockBase || 0) - (+previous.stockBase || 0)) : 0;
+    const oldLogs = new Set((previous?.stockLog || []).map(entry => JSON.stringify(entry)));
+    const log = (p.stockLog || []).filter(entry => !oldLogs.has(JSON.stringify(entry)) && Math.abs(+entry.delta || 0) > 0.005).at(-1);
+    if (!hasNew && Math.abs(delta) > 0.005 && log?.kind !== 'stocktake') {
+      p.stocktakeMovements = p.stocktakeMovements || [];
+      p.stocktakeMovements.push({ key: `legacy:${p.id}:${p.updatedAt}:${p.stockBase}`, ts: +p.updatedAt || Date.now(), deltaBase: delta, kind: log?.note || 'تغيّر مخزون' });
+    }
+    for (const doc of state.stocktakes.filter(doc => doc.type === 'annual' && doc.status === 'draft')) await reconcileStockChanges(doc, p.id);
+    if (typeof tabs !== 'undefined') tabs.filter(tab => tab.type === 'stocktake').forEach(tab => sync(tab));
   }
 
   async function noteStockChange(change) {
@@ -306,7 +314,10 @@ window.Stocktake = (() => {
           changed = true;
         });
       });
-      if (changed) await save('stocktakes', doc);
+      if (changed) {
+        await reconcileStockChanges(doc);
+        await save('stocktakes', doc);
+      }
     }
     return true;
   }
@@ -397,8 +408,10 @@ window.Stocktake = (() => {
           empId: me() && me().id || '', empName: me() && me().name || '',
         });
       }
-      await save('products', p);
+      const movementKey = `correction:${doc.id}:${lineCartId(line)}:${p.id}:${line.countRevision || line.countedAt}:${line.appliedRevision || 'initial'}`;
+      await save('products', p, { stocktake: true, movementKey });
     }
+    line.appliedRevision = line.countRevision || String(line.countedAt);
     line.appliedActual = qty(line.actualQty);
     line.appliedStock = target;
     line.appliedAt = Date.now();
@@ -406,138 +419,18 @@ window.Stocktake = (() => {
     line.pendingExpiries = [];
     line.pendingExpirySet = false;
     line.updatedAt = Date.now();
+    resetMovementBase(line);
     doc.updatedAt = line.updatedAt;
-  }
-
-  function askStockChange(p, line, events) {
-    const total = r2(events.reduce((s, e) => s + (+e.deltaBase || 0), 0));
-    const increase = total > 0, decrease = total < 0;
-    const changeText = total > 0 ? `زاد بمقدار ${fmt(total)}` : total < 0 ? `انخفض بمقدار ${fmt(Math.abs(total))}` : 'لم يتغير صافياً';
-    const after = r2(Math.max(0, qty(line.actualQty) + total));
-    const details = h('div', { class: 'st-alert-events' }, events.map(e => h('div', { class: 'st-alert-event' },
-      h('div', {}, h('b', {}, e.kind || 'تغيّر مخزون'), h('small', {}, [e.listNum ? `رقم ${e.listNum}` : '', e.party || '', +e.version > 1 ? `نسخة ${fmt(e.version)}` : '', e.ts ? `${fmtDate(e.ts)} — ${fmtTime(e.ts)}` : ''].filter(Boolean).join(' • '))),
-      h('b', { class: e.deltaBase > 0 ? 'green-text' : e.deltaBase < 0 ? 'red-text' : '' }, `${e.deltaBase > 0 ? '+' : e.deltaBase < 0 ? '−' : ''}${fmt(Math.abs(e.deltaBase))} ${smallUnitName(p)}`),
-      e.beforeBase != null && e.afterBase != null ? h('small', {}, `المخزون: ${fmt(e.beforeBase)} ← ${fmt(e.afterBase)}`) : null)));
-    return new Promise(resolve => {
-      let settled = false;
-      const settle = value => {
-        if (!settled) {
-          settled = true;
-          const current = [...document.querySelectorAll('#modal-root .modal-overlay')].at(-1);
-          if (current) current.dataset.historySettled = '1';
-          resolve(value);
-        }
-      };
-      openModal({
-        title: 'تنبيه جرد بعد تغيّر المخزون', icon: 'history', wide: true,
-        body: h('div', { class: 'st-sale-alert' },
-          h('div', { class: 'st-alert-icon', html: icon('history') }),
-          h('h3', {}, p.brandName),
-          h('p', {}, `تغيّر مخزون هذه المادة بعد العد: ${changeText} ${smallUnitName(p)}.`),
-          details,
-          h('p', { class: 'st-alert-question' }, increase
-            ? `هل تريد زيادة العدد الفعلي في الجرد بمقدار ${fmt(total)} ${smallUnitName(p)}؟`
-            : decrease ? `هل تريد إنقاص العدد الفعلي في الجرد بمقدار ${fmt(Math.abs(total))} ${smallUnitName(p)}؟` : 'لا يوجد فرق صافٍ يحتاج إلى تعديل العدد الفعلي.'),
-          h('div', { class: 'st-alert-figures' },
-            h('span', {}, 'العدد الفعلي الحالي', h('b', {}, `${fmt(line.actualQty)} ${smallUnitName(p)}`)),
-            h('span', {}, 'سيصبح بعد التطبيق', h('b', {}, `${fmt(after)} ${smallUnitName(p)}`)))),
-        actions: [
-          { label: 'لا، اتركه كما هو', cls: 'n', onClick: c => { settle(false); c(); } },
-          { label: increase ? 'نعم، زد العدد' : decrease ? 'نعم، أنقص العدد' : 'نعم، تابع', cls: 'g', icon: 'check', big: true, onClick: c => { settle(true); c(); } },
-        ],
-        onClose: () => settle(null),
-      });
-    });
   }
 
   async function checkSales(tab) {
     const v = view(tab);
-    if (v.checking || activeTabId !== tab.id) return;
+    if (v.checking) return;
     const doc = v.docId && docById(v.docId);
     if (!doc || doc.status !== 'draft') return;
-    return ActionHistory.perform('معالجة تنبيه تغيّر مخزون الجرد', tab, () => checkSalesRaw(tab));
-  }
-  async function checkSalesRaw(tab) {
-    const v = view(tab);
     v.checking = true;
-    try {
-      let doc = v.docId && docById(v.docId);
-      if (!doc || doc.status !== 'draft') return;
-      await reconcileStockChanges(doc);
-      const waiting = (doc.lines || []).filter(l => lineCartId(l) === cartId()
-        && l.counted && pendingEvents(l).length && findProd(l.productId)).map(l => l.productId);
-      for (const productId of waiting) {
-        if (activeTabId !== tab.id) break;
-        doc = docById(v.docId);
-        if (!doc || doc.status !== 'draft') break;
-        let line = lineOf(doc, productId, cartId());
-        if (!line || lockedBy(doc, line)) continue;
-        const p = findProd(productId);
-        const events = pendingEvents(line);
-        if (!p || !events.length) continue;
-        const before = qty(line.actualQty);
-        const delta = r2(events.reduce((s, e) => s + (+e.deltaBase || 0), 0));
-        const answer = await askStockChange(p, line, events);
-        if (answer === null) break;
-        doc = docById(v.docId);
-        if (!doc || doc.status !== 'draft') { paint(tab); continue; }
-        line = lineOf(doc, productId, cartId());
-        if (!line || lockedBy(doc, line)) { paint(tab); continue; }
-        if (answer === true) {
-          line.actualQty = r2(Math.max(0, before + delta));
-          line.systemAtCount = r2(Math.max(0, qty(line.systemAtCount) + delta));
-        }
-        pendingEvents(line).forEach(e => { e.handled = true; e.handledAt = line.appliedAt; e.action = answer === true ? 'applied' : 'ignored'; });
-        line.appliedActual = qty(line.actualQty);
-        line.appliedStock = r2(p.stockBase);
-        line.appliedAt = Date.now();
-        line.updatedAt = line.appliedAt;
-        doc.updatedAt = line.updatedAt;
-        doc.savedAt = line.updatedAt;
-        doc.savedBy = me() && me().name || '';
-        await save('stocktakes', doc);
-        paint(tab);
-      }
-    } finally {
-      v.checking = false;
-    }
-  }
-
-  function askLargeVariance(p, line) {
-    const info = varianceInfo(line);
-    const percent = info.system > 0 ? `${fmt(info.percent)}%` : 'غير محسوب لأن بداية العد صفر';
-    const direction = info.diff < 0 ? 'نقصاً' : 'زيادة';
-    return new Promise(resolve => {
-      let settled = false;
-      const settle = value => {
-        if (!settled) {
-          settled = true;
-          const current = [...document.querySelectorAll('#modal-root .modal-overlay')].at(-1);
-          if (current) current.dataset.historySettled = '1';
-          resolve(value);
-        }
-      };
-      openModal({
-        title: 'تنبيه فرق كبير في الجرد', icon: 'warn', wide: true,
-        body: h('div', { class: 'st-sale-alert st-variance-alert' },
-          h('div', { class: 'st-alert-icon', html: icon('warn') }),
-          h('h3', {}, p.brandName),
-          h('p', {}, info.system > 0
-            ? `الفرق بين العدد الفعلي وبداية العد يتجاوز 30% من العدد المسجل في النظام.`
-            : 'بدأ العد من صفر، لذلك أي عدد فعلي موجود يُعتبر فرقاً كبيراً يحتاج تأكيداً.'),
-          h('div', { class: 'st-alert-figures' },
-            h('span', {}, 'بداية العد في النظام', h('b', {}, `${fmt(info.system)} ${smallUnitName(p)}`)),
-            h('span', {}, 'العدد الفعلي', h('b', {}, `${fmt(info.actual)} ${smallUnitName(p)}`)),
-            h('span', {}, `الفرق (${direction})`, h('b', { class: info.diff < 0 ? 'red-text' : 'green-text' }, `${info.diff > 0 ? '+' : info.diff < 0 ? '−' : ''}${fmt(Math.abs(info.diff))} ${smallUnitName(p)}`)),
-            h('span', {}, 'نسبة الفرق', h('b', {}, percent))),
-          h('p', { class: 'st-alert-question' }, 'راجع العدد قبل تثبيته.')),
-        actions: [
-          { label: 'تعديل العدد', cls: 'n', onClick: c => { settle(false); c(); } },
-          { label: 'تأكيد العدد', cls: 'g', icon: 'check', big: true, onClick: c => { settle(true); c(); } },
-        ],
-        onClose: () => settle(false),
-      });
-    });
+    try { if (await reconcileStockChanges(doc)) sync(tab); }
+    finally { v.checking = false; }
   }
 
   function askBatchDistribution(p, line) {
@@ -590,10 +483,7 @@ window.Stocktake = (() => {
     if (lockMessage(state)) return false;
     const key = varianceKey(state.current), info = varianceInfo(state.current);
     if (info.large && state.current.varianceAlertKey !== key) {
-      const accepted = await askLargeVariance(p, state.current);
-      if (!accepted) { input.focus(); input.select(); return false; }
-      state = refresh();
-      if (lockMessage(state)) return false;
+      notify(`«${p.brandName}»: فرق ${fmt(Math.abs(info.diff))} ${smallUnitName(p)} ${info.diff < 0 ? 'نقص' : 'زيادة'} بين العدد الفعلي والنظام؛ تم تسجيل العدد بدون طلب تأكيد.`, info.diff < 0 ? 'r' : 'b');
       state.current.varianceAlertKey = key;
     }
     let openBatches = false;
@@ -692,6 +582,47 @@ window.Stocktake = (() => {
     }
   }
 
+  async function removeCart(tab, docId, owner) {
+    let doc = docById(docId);
+    if (!isManager() || !doc || doc.status !== 'draft' || owner === cartId() || owner === 'all') return;
+    const name = ownerName(doc, owner);
+    if (!await confirmBox('حذف سلة الجرد', `حذف سلة «${name}» وجميع موادها من مسودة الجرد؟ لن يتغير مخزون المواد أو جرد بقية السلال.`)) return;
+    doc = docById(docId);
+    if (!isManager() || !doc || doc.status !== 'draft' || doc.carts?.[owner]?.deletedAt) return;
+    await ActionHistory.perform('حذف سلة موظف من الجرد', tab, async () => {
+      const at = Math.max(Date.now(), ...linesOfCart(doc, owner).map(line => lineTime(line) + 1));
+      doc.removedLines = doc.removedLines || {};
+      linesOfCart(doc, owner).forEach(line => { doc.removedLines[removedKey(line)] = at; });
+      doc.lines = (doc.lines || []).filter(line => lineCartId(line) !== owner);
+      doc.carts = doc.carts || {};
+      doc.carts[owner] = { ...doc.carts[owner], id: owner, name, deletedAt: at, deletedBy: me().id, updatedAt: at };
+      doc.updatedAt = at;
+      if (view(tab).cartFilter === owner) view(tab).cartFilter = 'all';
+      await save('stocktakes', doc);
+      paint(tab);
+      notify(`تم حذف سلة «${name}» من مسودة الجرد بدون تغيير المخزون.`, 'g');
+    });
+  }
+  const linesOfCart = (doc, owner) => (doc.lines || []).filter(line => lineCartId(line) === owner);
+
+  function cartMenu(event, tab, doc, owner) {
+    if (!isManager() || !doc || doc.status !== 'draft' || owner === 'all' || owner === cartId()) return;
+    event.preventDefault();
+    closeCartMenu?.();
+    const menu = h('div', { class: 'st-cart-menu', role: 'menu', style: { top: `${event.clientY}px`, left: `${event.clientX}px` } },
+      h('button', { type: 'button', role: 'menuitem', onclick: () => { close(); removeCart(tab, doc.id, owner); } }, 'حذف سلة الموظف'));
+    const close = () => { menu.remove(); document.removeEventListener('pointerdown', outside); document.removeEventListener('keydown', escape); if (closeCartMenu === close) closeCartMenu = null; };
+    closeCartMenu = close;
+    const outside = e => { if (!menu.contains(e.target)) close(); };
+    const escape = e => { if (e.key === 'Escape') close(); };
+    document.body.append(menu);
+    const rect = menu.getBoundingClientRect();
+    menu.style.left = `${Math.max(8, Math.min(event.clientX, window.innerWidth - rect.width - 8))}px`;
+    menu.style.top = `${Math.max(8, Math.min(event.clientY, window.innerHeight - rect.height - 8))}px`;
+    document.addEventListener('pointerdown', outside);
+    document.addEventListener('keydown', escape);
+  }
+
   function updateCartTabs(tab, doc) {
     const host = tab.el.querySelector('[data-st-cart-tabs]');
     if (!host) return;
@@ -704,10 +635,12 @@ window.Stocktake = (() => {
       if (!button) {
         button = h('button', {
           type: 'button', class: 'st-cart-badge', 'data-st-cart-filter': id,
+          oncontextmenu: e => cartMenu(e, tab, docById(doc.id), id),
           onclick: async () => {
             if (view(tab).cartFilter === id) return;
             await flush(tab);
             view(tab).cartFilter = id;
+            view(tab).scrollIntent = 'end';
             paint(tab);
           },
         }, h('span', { 'data-st-cart-name': '' }), h('b'));
@@ -840,6 +773,7 @@ window.Stocktake = (() => {
   function markCounted(doc, p, line, value) {
     if (!line || !canEditLine(doc, line)) return false;
     const acc = me();
+    if (!line.counted || qty(line.actualQty) !== qty(value)) line.countRevision = uid();
     if (!line.counted) {
       line.systemAtCount = r2(p.stockBase);
       line.countedAt = Date.now();
@@ -850,6 +784,7 @@ window.Stocktake = (() => {
     line.countedByName = acc && acc.name || cartName();
     line.countedByDevice = lineCartId(line);
     line.updatedAt = Date.now();
+    resetMovementBase(line);
     return true;
   }
 
@@ -1003,7 +938,7 @@ window.Stocktake = (() => {
   }
 
   function openExpiryEditor(tab, doc, p, line) {
-    if (doc.status !== 'draft' || !line || lineCartId(line) !== cartId()) return;
+    if (doc.status !== 'draft' || !line || lineCartId(line) !== cartId() || cartOwnedByOther(doc)) return;
     const locked = lockedBy(doc, line);
     if (locked) { toast(`تم جرد المادة من جهاز «${locked.countedByName || locked.cartName || 'آخر'}»`, 'r'); return; }
     const counted = line.counted && line.actualQty != null;
@@ -1118,13 +1053,14 @@ window.Stocktake = (() => {
         pack ? h('small', { class: 'st-pack-info' }, pack) : null,
         h('small', { class: 'st-owner', 'data-st-owner': '' }, '')),
       line && lineCartId(line) !== cartId() ? null : h('div', { class: 'st-product-actions' },
-        h('button', { class: 'icon-btn edit', title: 'تعديل المنتج', html: icon('edit'), onclick: () => openTab('product', { productId: p.id, returnTab: tab.id, editOnly: true }) }),
+        h('button', { class: 'icon-btn edit', title: 'تعديل المنتج', html: icon('edit'), onclick: () => openProduct(tab, p.id) }),
         h('button', { class: 'icon-btn view', title: 'جرد هذه المادة', html: icon('check'), onclick: () => { view(tab).singleProductId = p.id; view(tab).mode = 'single'; paint(tab); } }),
         allowRemove && line ? h('button', { class: 'icon-btn r', title: 'إزالة من الجرد', html: icon('close'), onclick: () => removeProduct(tab, doc, p, line) }) : null));
   }
 
   async function removeProduct(tab, doc, p, line) {
     if (doc.status !== 'draft') return;
+    if (cartOwnedByOther(doc)) return toast('هذه السلة خاصة بحساب آخر ولا يمكن التعديل عليها', 'r');
     if (lineCartId(line) !== cartId()) return toast('لا يمكن إزالة مادة من سلة صيدلي آخر', 'r');
     const locked = lockedBy(doc, line);
     if (locked) return toast(`تم جرد المادة من جهاز «${locked.countedByName || locked.cartName || 'آخر'}»`, 'r');
@@ -1201,7 +1137,8 @@ window.Stocktake = (() => {
   }
   async function addProductRaw(tab, doc, p) {
     if (doc.status !== 'draft') return;
-    const claimed = countedElsewhere(doc, p.id);
+    if (cartOwnedByOther(doc)) return toast('هذه السلة خاصة بحساب آخر ولا يمكن الإضافة إليها', 'r');
+    const claimed = linesOf(doc, p.id).find(line => lineCartId(line) !== cartId());
     if (claimed) {
       toast(`«${p.brandName}» مجرودة بالفعل في سلة «${ownerName(doc, lineCartId(claimed), claimed)}» — لا يمكن جردها مرة أخرى`, 'r');
       return;
@@ -1229,30 +1166,19 @@ window.Stocktake = (() => {
     const close = () => { box.classList.remove('show'); items = []; selected = -1; };
     const draw = () => {
       const q = input.value;
-      const found = searchProducts(q);
-      items = found.filter(p => !countedElsewhere(doc, p.id));
+      const found = searchProducts(q).filter(p => !linesOf(doc, p.id).length);
+      items = found;
       selected = -1;
       box.innerHTML = '';
       if (!q.trim()) { close(); return; }
       if (!found.length) box.append(h('div', { class: 'sug-empty' }, `لا توجد مادة مطابقة لـ «${q}»`));
       else found.forEach(p => {
-        const lockLine = countedElsewhere(doc, p.id);
-        if (lockLine) {
-          box.append(h('div', { class: 'sug-item sug-locked', 'aria-disabled': 'true' },
-            h('span', { class: 'sug-ic', html: icon('lock') }),
-            h('div', { class: 'sug-name' }, p.brandName, coTag(p),
-              h('small', {}, `مجرودة بالفعل في سلة «${ownerName(doc, lineCartId(lockLine), lockLine)}» — لا يمكن جردها مرة أخرى`)),
-            h('span', { class: 'sug-stock' }, `${fmt(p.stockBase || 0)} ${smallUnitName(p)}`)));
-          return;
-        }
-        const inCart = lineOf(doc, p.id, cartId());
-        box.append(h('div', { class: 'sug-item' + (inCart ? ' sug-incart' : ''), 'data-st-suggest': p.id, onclick: () => pick(p) },
+        box.append(h('div', { class: 'sug-item', 'data-st-suggest': p.id, onclick: () => pick(p) },
           h('span', { class: 'sug-ic', html: icon('pill') }),
           h('div', { class: 'sug-name' }, p.brandName, coTag(p),
-            inCart ? h('span', { class: 'sug-lay', title: 'موجودة في سلة هذا الجهاز — اضغط للانتقال إلى صفها' }, '✓ مضافة بالفعل — الانتقال للصف')
-              : _layHits.has(p.id)
-                ? h('span', { class: 'sug-lay', title: 'حروف معكوسة أو لوحة مفاتيح مختلفة' }, '↔ كتابة معكوسة')
-                : _smartHits.has(p.id) ? h('span', { class: 'sug-lay', title: 'تصحيح قريب من الاسم المسجل' }, '✦ اقتراح ذكي') : null,
+            _layHits.has(p.id)
+              ? h('span', { class: 'sug-lay', title: 'حروف معكوسة أو لوحة مفاتيح مختلفة' }, '↔ كتابة معكوسة')
+              : _smartHits.has(p.id) ? h('span', { class: 'sug-lay', title: 'تصحيح قريب من الاسم المسجل' }, '✦ اقتراح ذكي') : null,
             h('small', {}, [p.scientificName, p.form, p.dose].filter(Boolean).join(' • '))),
           h('span', { class: 'sug-stock' + ((p.stockBase || 0) <= (state.settings.lowStock ?? 10) ? ' low' : '') }, `المخزون: ${fmt(p.stockBase || 0)} ${smallUnitName(p)}`),
           h('span', { class: 'sug-price' }, money(costBase(p)))));
@@ -1354,7 +1280,7 @@ window.Stocktake = (() => {
       foreignView ? null : h('button', { class: 'btn b', onclick: search.focus }, h('span', { html: icon('plus') }), 'إضافة أول مادة'));
     const filterEmpty = h('div', { class: 'st-filter-empty', 'data-st-filter-empty': '', hidden: true }, 'لا توجد مواد مطابقة لهذا الفلتر');
     const body = h('div', { class: 'page-body st-table-body' },
-      h('div', { class: 'tbl-scroll st-table-scroll' }, table, empty, filterEmpty), summary);
+      h('div', { class: 'tbl-scroll st-table-scroll', 'data-st-scope': `${doc.id}|${v.cartFilter}`, onscroll: () => rememberScroll(tab) }, table, empty, filterEmpty), summary);
     page.append(toolbar, cartTabs, body);
     tab.el.append(page);
     tab.el.querySelectorAll('[data-st-actual],[data-st-single-actual]').forEach(node => {
@@ -1397,7 +1323,7 @@ window.Stocktake = (() => {
     const list = h('div', { class: 'st-picker-list' });
     const draw = () => {
       list.innerHTML = '';
-      const found = searchProducts(search.value).slice(0, 24);
+      const found = searchProducts(search.value).filter(p => !linesOf(doc, p.id).length).slice(0, 24);
       if (!found.length) { list.append(h('div', { class: 'empty-note' }, 'لا توجد نتائج')); return; }
       found.forEach(p => list.append(h('button', { class: 'st-picker-item', onclick: () => ActionHistory.recordUIWork('اختيار مادة للجرد', tab, async () => {
         v.singleProductId = p.id;
@@ -1438,7 +1364,7 @@ window.Stocktake = (() => {
         h('div', { class: 'st-product-text' }, h('h2', {}, p.brandName), h('small', {}, [p.scientificName, p.form, p.dose, p.company].filter(Boolean).join(' • '))),
         h('div', { class: 'spacer' }),
         h('span', { class: 'badge n' }, (p.barcodes || []).join(' • ') || 'بلا باركود'),
-        h('button', { class: 'btn n', onclick: () => openTab('product', { productId: p.id, returnTab: tab.id, editOnly: true }) }, h('span', { html: icon('edit') }), 'تعديل المنتج')),
+        h('button', { class: 'btn n', onclick: () => openProduct(tab, p.id) }, h('span', { html: icon('edit') }), 'تعديل المنتج')),
       locked ? h('div', { class: 'st-single-lock' }, h('span', { html: icon('lock') }), h('div', {}, h('b', {}, `تم جرد المادة من جهاز «${locked.countedByName || locked.cartName || 'آخر'}»`), h('small', {}, 'لا يمكن تعديلها من هذا الجهاز'))) : null,
       h('div', { class: 'st-single-stats' },
         h('div', { class: 'st-stat b' }, h('label', {}, 'العدد في النظام'), h('b', { 'data-st-single': 'system' })),
@@ -1475,14 +1401,44 @@ window.Stocktake = (() => {
     updateSingle(tab, doc, p, line);
   }
 
-  function renderCurrent(tab) {
+  function rememberScroll(tab) {
+    const box = tab.el.querySelector('.st-table-scroll');
+    if (!box) return;
+    const v = view(tab);
+    v.scrollPositions = v.scrollPositions || {};
+    v.scrollPositions[box.dataset.stScope] = { top: box.scrollTop, left: box.scrollLeft };
+  }
+
+  function openProduct(tab, productId) {
+    rememberScroll(tab);
+    view(tab).returning = true;
+    openTab('product', { productId, returnTab: tab.id, editOnly: true });
+  }
+
+  function restoreScroll(tab) {
+    const v = view(tab), box = tab.el.querySelector('.st-table-scroll');
+    if (!box) return;
+    const spot = v.scrollIntent === 'end' ? null : v.scrollPositions?.[box.dataset.stScope];
+    v.scrollIntent = '';
+    const apply = () => {
+      if (!box.isConnected) return;
+      box.scrollTop = spot ? spot.top : box.scrollHeight;
+      box.scrollLeft = spot ? spot.left : 0;
+      rememberScroll(tab);
+    };
+    apply();
+    requestAnimationFrame(apply);
+  }
+
+  function renderCurrent(tab, capturePosition = true) {
     const v = views.get(tab);
     if (!v || !tab.el.isConnected) return;
     const doc = v.docId && docById(v.docId);
     if (!doc) return;
+    if (capturePosition) rememberScroll(tab);
     tab.el.innerHTML = '';
     if (v.mode === 'single') renderSingle(tab, doc);
-    else renderAnnual(tab, doc);
+    else { renderAnnual(tab, doc); restoreScroll(tab); }
   }
 
   function paint(tab) {
@@ -1515,15 +1471,17 @@ window.Stocktake = (() => {
 
   async function render(tab) {
     if (!tab.el.isConnected) return;
-    const requested = view(tab);
+    const requested = view(tab), generation = requested.renderGeneration = (requested.renderGeneration || 0) + 1;
     try {
       const doc = await ensureDoc(tab);
-      if (views.get(tab) !== requested) return;
+      if (views.get(tab) !== requested || requested.renderGeneration !== generation) return;
       await reconcileStockChanges(doc);
-      if (views.get(tab) !== requested || docById(doc.id) !== doc) return;
+      if (views.get(tab) !== requested || requested.renderGeneration !== generation || docById(doc.id) !== doc) return;
+      requested.scrollIntent = requested.returning ? '' : 'end';
+      requested.returning = false;
       paint(tab);
     } catch (e) {
-      if (views.get(tab) !== requested) return;
+      if (views.get(tab) !== requested || requested.renderGeneration !== generation) return;
       console.error('stocktake render:', e);
       tab.el.innerHTML = '';
       tab.el.append(h('div', { class: 'page' }, h('div', { class: 'empty-note' }, 'تعذّر فتح الجرد', h('br'), String(e && e.message || e))));
@@ -1568,6 +1526,7 @@ window.Stocktake = (() => {
       let doc = await ensureDoc(tab);
       if (!views.has(tab)) return;
       if (doc.status !== 'draft') { toast('هذا الجرد منتهٍ ولا يمكن تعديله', 'r'); return null; }
+      if (!allCarts && cartOwnedByOther(doc)) { toast('هذه السلة خاصة بحساب آخر ولا يمكن حفظها من هذا الحساب', 'r'); return null; }
       await reconcileStockChanges(doc);
       if ((doc.lines || []).some(l => lineCartId(l) === cartId() && l.counted && pendingEvents(l).length)) await checkSales(tab);
       doc = docById(v.docId);
@@ -1775,15 +1734,16 @@ window.Stocktake = (() => {
       if (node.dataset.historyField === undefined) return;
       values[index] = node.dataset.historyValue || '';
     });
-    return { year: v.year, docId: v.docId, mode: v.mode, filter: v.filter, cartFilter: v.cartFilter, query: v.query, singleProductId: v.singleProductId, values };
+    rememberScroll(tab);
+    return { year: v.year, docId: v.docId, mode: v.mode, filter: v.filter, cartFilter: v.cartFilter, query: v.query, singleProductId: v.singleProductId, scrollPositions: v.scrollPositions, values };
   }
   async function restore(tab, saved) {
     const v = view(tab);
     if (!saved || typeof saved !== 'object') return;
-    ['year','docId','mode','filter','cartFilter','query','singleProductId'].forEach(key => { if (saved[key] !== undefined) v[key] = saved[key]; });
+    ['year','docId','mode','filter','cartFilter','query','singleProductId','scrollPositions'].forEach(key => { if (saved[key] !== undefined) v[key] = saved[key]; });
     const doc = v.docId && docById(v.docId);
     if (!doc) { await render(tab); return; }
-    renderCurrent(tab);
+    renderCurrent(tab, false);
     tab.el.querySelectorAll('input:not([type=password]):not([type=file]),select,textarea,[contenteditable="true"]').forEach((node, index) => {
       if (node.dataset.historyField === undefined || saved.values?.[index] === undefined) return;
       node.dataset.historyValue = saved.values[index];
@@ -1810,5 +1770,5 @@ window.Stocktake = (() => {
     return Promise.resolve(doc ? save('stocktakes', doc).catch(e => console.warn('stocktake dispose:', e)) : null)
       .finally(() => discardView(tab));
   }
-  return { render, paint, sync, dispose, discardView, capture, restore, noteSale, noteStockChange, checkSales, saveDraft, calculate, flush, needsFlush };
+  return { render, paint, sync, dispose, discardView, capture, restore, noteSale, noteStockChange, noteProductChange, reconcileStockChanges, checkSales, saveDraft, calculate, flush, needsFlush };
 })();

@@ -1063,6 +1063,10 @@ table.tbl tbody tr:last-child td{border-bottom:none}
 
 /* ─────────────── التوست ─────────────── */
 #toast-root{position:fixed;top:14px;left:50%;transform:translateX(-50%);z-index:9999;display:flex;flex-direction:column;gap:10px;align-items:center;pointer-events:none;width:min(560px,92vw)}
+#st-toast-root{position:fixed;top:18px;right:18px;z-index:9999;display:flex;flex-direction:column;gap:10px;pointer-events:none;width:min(400px,calc(100vw - 36px))}
+.st-cart-menu{position:fixed;z-index:9998;padding:6px;border:1px solid var(--line);border-radius:12px;background:var(--white);box-shadow:var(--shadow-lg);min-width:180px}
+.st-cart-menu button{display:flex;align-items:center;gap:8px;width:100%;border:0;border-radius:8px;padding:10px 12px;background:var(--red-ghost);color:var(--red);font:800 12px 'Cairo',sans-serif;cursor:pointer}
+.st-cart-menu button:hover{background:var(--red-soft)}
 .toast{
   --tc:#22c55e;
   position:relative;overflow:hidden;width:100%;display:flex;align-items:center;gap:13px;

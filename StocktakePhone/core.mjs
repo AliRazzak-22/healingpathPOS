@@ -174,6 +174,7 @@ function combine(a, b) {
   }
   if ((Number(older.appliedAt) || 0) > (Number(latest.appliedAt) || 0)) {
     for (const key of Object.keys(older).filter(key => key.startsWith('applied'))) merged[key] = clone(older[key]);
+    if (!merged.appliedMovementBase && older.appliedActual != null) merged.appliedMovementBase = { actual: older.appliedActual, keys: clone(older.movementBase?.keys || array(older.saleEvents).filter(event => event.handled).map(event => event.key)) };
   }
   const events = new Map(), unkeyed = [];
   for (const event of [...array(older.saleEvents), ...array(latest.saleEvents)]) {
@@ -197,6 +198,7 @@ export function visibleLines(doc) {
     if (!source || !source.productId) continue;
     const line = clone(source);
     line.cartId = cartOf(doc, line);
+    if (mapOf(doc.carts)[line.cartId]?.deletedAt) continue;
     line.updatedAt = time(line);
     line.saleEvents = array(line.saleEvents);
     for (const key of ['expiryDates', 'pendingExpiries']) if (key in line) line[key] = array(line[key]);
@@ -224,6 +226,26 @@ export function visibleLines(doc) {
         delete line.lockedFromName;
         delete line.lockedAt;
       }
+    }
+  }
+  for (const line of selected.values()) {
+    const base = line.movementBase;
+    if (!base || !line.counted || line.actualQty == null) continue;
+    const known = new Set(array(base.keys));
+    const delta = line.saleEvents.reduce((sum, event) => sum + (event.action === 'auto' && !known.has(event.key) ? Number(event.deltaBase) || 0 : 0), 0);
+    const before = line.actualQty;
+    line.actualQty = round(Math.max(0, base.actual + delta));
+    line.systemAtCount = round(Math.max(0, base.system + delta));
+    const applied = line.appliedMovementBase || (base.applied == null ? null : { actual: base.applied, keys: [...known] });
+    if (applied) {
+      const appliedKeys = new Set(array(applied.keys));
+      const appliedDelta = line.saleEvents.reduce((sum, event) => sum + (event.action === 'auto' && !appliedKeys.has(event.key) ? Number(event.deltaBase) || 0 : 0), 0);
+      line.appliedActual = round(Math.max(0, applied.actual + appliedDelta));
+    }
+    if (Math.abs(before - line.actualQty) > 0.005) {
+      line.pendingExpiries = [];
+      line.pendingExpirySet = false;
+      line.batchPromptKey = '';
     }
   }
   return [...selected.values()];
@@ -279,6 +301,7 @@ function timestamp(doc, line, key, now) {
 }
 function touch(doc, identity, at) {
   const old = Object.hasOwn(doc.carts, identity.cartId) ? doc.carts[identity.cartId] : {};
+  if (old?.deletedAt) fail('removed', 'The manager removed this cart from the annual draft.');
   doc.carts = { ...doc.carts, [identity.cartId]: { ...old, id: identity.cartId, deviceId: identity.deviceId || identity.cartId,
     userId: identity.id, name: old.pharmacistKey ? old.name : identity.name,
     ...(identity.pharmacistKey ? { pharmacistKey: identity.pharmacistKey, source: 'phone' } : {}),
@@ -358,6 +381,8 @@ export function countMutation(doc, product, identity, quantity, entries = null, 
   delete line.lockedFrom;
   delete line.lockedFromName;
   delete line.lockedAt;
+  if (changed) line.countRevision = `${person.cartId}:${at}:${actual}`;
+  if (changed) line.movementBase = { actual, system: round(line.systemAtCount), applied: line.appliedActual == null ? null : round(line.appliedActual), keys: line.saleEvents.filter(event => event.handled).map(event => event.key) };
   touch(next, person, at);
   return next;
 }
@@ -406,6 +431,7 @@ export function resolveEventsMutation(doc, productId, identity, expectedKeys, ap
   for (const event of pending) Object.assign(event, { handled: true, handledAt: at, action: apply ? 'applied' : 'ignored' });
   line.saleEvents = events;
   line.updatedAt = at;
+  line.movementBase = { actual: round(line.actualQty), system: round(line.systemAtCount), applied: line.appliedActual == null ? null : round(line.appliedActual), keys: events.filter(event => event.handled).map(event => event.key) };
   touch(next, person, at);
   return next;
 }

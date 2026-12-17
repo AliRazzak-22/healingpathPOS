@@ -337,20 +337,22 @@ window.ActionHistory = (() => {
     const now = Date.now();
     for (const [store, rows] of Object.entries(target)) {
       for (const [id, value] of Object.entries(rows)) {
-        if (value == null) await DB.del(store, id);
-        else await DB.put(store, clone(value));
-        if (store === 'meta') continue;
         const queued = await DB.all('outbox');
         for (const entry of queued) if (entry.store === store && String(entry.docId) === id) await DB.del('outbox', entry.id);
-        if (typeof Sync !== 'undefined' && Sync.push) {
-          const doc = value == null ? { id, deleted: true, updatedAt: now } : clone(value);
-          if (store === 'stocktakes' && value != null) {
-            doc.updatedAt = now;
-            (doc.lines || []).forEach(line => { line.updatedAt = now; });
-            Object.keys(doc.removedLines || {}).forEach(key => { doc.removedLines[key] = now; });
-          }
-          syncJobs.push(Sync.push(store, doc));
+        if (store === 'products' && value != null) {
+          await save('products', clone(value), { stocktake: !!target.stocktakes });
+          continue;
         }
+        const doc = value == null ? { id, deleted: true, updatedAt: now } : clone(value);
+        if (store === 'stocktakes' && value != null) {
+          doc.updatedAt = now;
+          (doc.lines || []).forEach(line => { line.updatedAt = now; if (line.counted) line.countRevision = `history:${now}:${uid()}`; });
+          Object.keys(doc.removedLines || {}).forEach(key => { doc.removedLines[key] = now; });
+        }
+        if (value == null) await DB.del(store, id);
+        else await DB.put(store, doc);
+        if (store === 'meta') continue;
+        if (typeof Sync !== 'undefined' && Sync.push) syncJobs.push(Sync.push(store, doc));
       }
     }
     await reloadState();
