@@ -276,9 +276,9 @@ select.qe-in{padding:4px 5px}
     prog('ضغط الصور…');
     for (const f of arr) {
       try {
-        const p = await IS().prepImage(f);
+        const p = await raceMs(IS().prepImage(f), 25000, 'انتهت مهلة تجهيز الصورة');
         if (p) st.photos.push({ id: uid(), name: clean(f.name, 60) || 'صورة', dataUrl: p.dataUrl, mime: p.mime, used: false, items: 0 });
-      } catch (_) {}
+      } catch (e) { toast(`تعذّر تجهيز «${clean(f.name, 40) || 'صورة'}»: ${e.message || e} — تخطّيتها`, 'r'); }
     }
     prog(''); drawStrip(); drawBody(); await saveDraft();
   }
@@ -1024,25 +1024,37 @@ select.qe-in{padding:4px 5px}
     const onPhoto = snap => { chain = chain.then(async () => {
       if (stopped) return;
       const r = snap.ref, v = snap.val() || {};
-      if (v.status !== 'new') { if (Date.now() - (v.createdAt || 0) > 86400000) await r.remove(); return; }
-      const claim = await r.child('status').transaction(cur => cur === 'new' ? 'processing' : undefined);
+      const age = Date.now() - (v.updatedAt || v.createdAt || 0);
+      const staleClaim = v.status === 'processing' && age > 300000;
+      if (v.status !== 'new' && !staleClaim) { if (Date.now() - (v.createdAt || 0) > 86400000) await r.remove(); return; }
+      const claim = await raceMs(r.child('status').transaction(cur => (cur === 'new' || (cur === 'processing' && age > 300000)) ? 'processing' : undefined), 15000, 'انتهت مهلة حجز صورة الجوال');
       if (!claim.committed || stopped) return;
-      if (ST.photos.length >= 10) { await r.child('status').set('new'); return; }
+      if (ST.photos.length >= 10) return;
       const f = toFile(v.image);
       if (!f) { await r.update({ status: 'failed', image: null }); return; }
-      const p = await IS().prepImage(f);
+      const p = await raceMs(IS().prepImage(f), 25000, 'انتهت مهلة تجهيز صورة الجوال');
       if (stopped) { await r.child('status').set('new'); return; }
       if (p) { ST.photos.push({ id: uid(), name: 'صورة جوال', dataUrl: p.dataUrl, mime: p.mime, used: false, items: 0 }); await r.update({ status: 'done', image: null }); drawStrip(); drawBody(); saveDraftSoon(); toast('وصلت صورة من الجوال إلى الإدخال السريع'); }
       else await r.update({ status: 'failed', image: null });
     }).catch(e => console.warn('quickInbox:', e)); };
+    let sweeper = 0;
     (async () => {
       while (!stopped && stage && stage.isConnected && !(typeof Sync !== 'undefined' && Sync.ready && Sync.db)) await sleep(1500);
       if (stopped || !stage || !stage.isConnected) return;
       ref = Sync.db.ref('pos/quickInbox');
       ref.on('child_added', onPhoto, e => console.warn('quickInbox:', e));
+      ref.on('child_changed', onPhoto, e => console.warn('quickInbox:', e));
+      /* ★ كنس دوري: صورة عالقة بحجز قديم أو بانتظار مكان تُعاد محاولتها بدل أن تضيع بصمت */
+      sweeper = setInterval(() => {
+        if (stopped || !ref) return;
+        ref.once('value').then(snap => {
+          const all = snap.val() || {};
+          Object.keys(all).forEach(key => onPhoto({ ref: ref.child(key), val: () => all[key] }));
+        }).catch(() => {});
+      }, 45000);
       ST.inbox = true;
     })();
-    ST.inboxOff = () => { stopped = true; try { if (ref) ref.off(); } catch (_) {} ST.inboxOff = null; ST.inbox = false; };
+    ST.inboxOff = () => { stopped = true; clearInterval(sweeper); try { if (ref) ref.off(); } catch (_) {} ST.inboxOff = null; ST.inbox = false; };
   }
 
   /* ───────────────────────── الذكاء: قارئ ← قارئ ثانٍ ← قاضٍ ───────────────────────── */
@@ -1199,18 +1211,20 @@ Output ONLY JSON:
     return ActionHistory.perform('تحليل صور الإدخال السريع', null, () => runRaw());
   }
   async function runRaw() {
-    if (st.busy) return;
+    if (st.busy) return toast('التحليل شغال حالياً — انتظر انتهاءه أو ألغِه من الزر', 'r');
     const todo = st.photos.filter(p => p.dataUrl && !p.used);
     if (!todo.length) return toast(st.photos.some(p => p.dataUrl) ? 'كل الصور قُرئت سابقاً — أضف صورة جديدة، أو احذف الأصناف المطلوبة من الجدول لتُعاد قراءتها' : 'أضف صورة واضحة للعلبات أولاً', 'r');
     if (typeof AIHub === 'undefined') return toast('طبقة الذكاء الاصطناعي غير محمّلة', 'r');
     st.busy = true; st.cancel = new AbortController(); st.calls = 0;
     const oldRows = st.rows.slice();
+    const sessionEnd = Date.now() + 8 * 60000;
     try {
       await AIHub.load();
       const all = [];
-      let pi = 0;
+      let pi = 0, capped = false;
       for (const p of todo) {
         if (st.cancel.signal.aborted) throw mkAbort();
+        if (Date.now() > sessionEnd) { capped = true; break; }
         pi++;
         prog(`قراءة الصورة ${pi}/${todo.length} — تجهيز النموذج…`);
         const A = await askVision(READ_PROMPT, p.dataUrl, validItems, s => prog(`قراءة ${pi}: ` + s), 'gemini', '');
@@ -1219,7 +1233,7 @@ Output ONLY JSON:
         let B = null, warnB = '';
         if (st.opts.double) {
           prog(`قراءة ثانية مستقلة (${A.provider === 'gemini' ? 'بمزوّد مختلف' : 'بنموذج مختلف'})…`);
-          try { B = await askVision(READ_PROMPT, p.dataUrl, validItems, s => prog('قراءة ثانية: ' + s), '', A.provider, 120000); }
+          try { B = await askVision(READ_PROMPT, p.dataUrl, validItems, s => prog('قراءة ثانية: ' + s), '', A.provider, 60000); }
           catch (e) { warnB = e.cancelled ? '' : 'تعذّرت القراءة الثانية: ' + (e.message || e); }
         }
         let items;
@@ -1235,15 +1249,17 @@ Output ONLY JSON:
         } else items = mergeLocal(aItems, null);
         p.items = items.length;
         items.forEach(o => { const r = mkRow(o, st.photos.indexOf(p)); r.aText = (aItems.find(x => core(x.name) === core(o.name)) || {}).read || ''; r.bText = B ? ((B.obj.items.find(x => core(x.name) === core(o.name)) || {}).read || '') : ''; r.readerA = A.label; r.readerB = B ? B.label : ''; if (warnB) r.warn = warnB; all.push(r); });
-        drawStrip();
+        /* ★ كل صورة تُنشر أصنافها فوراً: الجدول يمتلئ تدريجياً ولا يضيع عمل الصور المقروءة إذا تعثّرت التالية */
+        st.rows = dedupeRows(oldRows.concat(all));
+        drawStrip(); drawBody(); chips(); saveDraftSoon();
       }
       if (!all.length) throw new Error('لم يُقرأ أي صنف من الصور — جرّب صورة أقرب وأوفر إضاءة');
       st.rows = dedupeRows(oldRows.concat(all));
       chips(); await saveDraft();
-      toast(`قُرئ ${all.length} صنفاً — راجع الأعمدة ثم احفظ الكل`);
+      toast(capped ? `قُرئ ${all.length} صنفاً قبل انتهاء مهلة الجلسة — بقيت في الجدول، وأضف الصور المتبقية لاحقاً` : `قُرئ ${all.length} صنفاً — راجع الأعمدة ثم احفظ الكل`);
     } catch (e) {
       if (!st) return;
-      if (e && e.cancelled) { st.rows = oldRows; toast('أُلغي التحليل'); }
+      if (e && e.cancelled) toast('أُلغي التحليل — بقيت الأصناف المقروءة في الجدول');
       else failModal((e && e.message) || e);
     } finally {
       if (st) { st.busy = false; st.cancel = null; }
@@ -1264,6 +1280,7 @@ Output ONLY JSON:
   /* ── نداء الصور ── */
   /* ★ حصة الوقت الحالية لكل طلب — يحدّدها loop قبل كل محاولة، فلا يبتلع نموذجٌ بطيء أو ميت دقائق المهلة */
   let reqCap = 120000;
+  const raceMs = (p, ms, label) => Promise.race([p, new Promise((_, rej) => { const t = setTimeout(() => rej(new Error(label)), ms); p.then(() => clearTimeout(t), () => clearTimeout(t)); })]);
   async function httpT(url, init, ms, signal) {
     const ctl = new AbortController();
     const to = setTimeout(() => ctl.abort(), Math.max(15000, Math.min(200000, +reqCap || 120000)));
@@ -1347,7 +1364,7 @@ Output ONLY JSON:
   /* ★ الترتيب المعتمد للتدقيق: جمناي يكتب، وديب سيك أو غروك يحاسب — فلا يُدقّق المزوّد نتيجته بنفسه */
   const AUDIT_PREF = ['deepseek', 'groq', 'anthropic', 'openrouter', 'perplexity', 'openai'];
 
-  async function loop(order, invoke, validate, say, budgetMs) {
+  async function loop(order, invoke, validate, say, budgetMs, ctl) {
     const errs = [];
     let quotaHit = false;
     /* ★ مهلة مرنة بدل الدقيقتين الثابتين: صورة واحدة فيها ثلاثون صنفاً تحتاج أكثر من ذلك */
@@ -1358,7 +1375,8 @@ Output ONLY JSON:
     const timeout = new Promise((_, reject) => {
       to = setTimeout(() => {
         timedOut = true;
-        if (st && st.cancel) { try { st.cancel.abort(); } catch (_) {} }
+        /* ★ الإلغاء يخصّ هذا النداء وحده: صورة بطيئة لا تلغي بقية الصور ولا تمحو الأصناف المقروءة */
+        if (ctl) { try { ctl.abort(); } catch (_) {} }
         reject(new Error(timeoutMessage));
       }, budget);
     });
@@ -1458,7 +1476,12 @@ Output ONLY JSON:
   }
   async function askVision(prompt, dataUrl, validate, say, preferPid, avoidPid, budgetMs) {
     const order = await visionOrder(preferPid, avoidPid);
-    return loop(order, (ent, m) => visionFetch(ent, m, prompt, dataUrl, st.cancel ? st.cancel.signal : undefined), validate, say, budgetMs || 240000);
+    const ctl = new AbortController();
+    const relay = () => ctl.abort();
+    if (st.cancel) st.cancel.signal.addEventListener('abort', relay);
+    try {
+      return await loop(order, (ent, m) => visionFetch(ent, m, prompt, dataUrl, ctl.signal), validate, say, budgetMs || 150000, ctl);
+    } finally { if (st.cancel) st.cancel.signal.removeEventListener('abort', relay); }
   }
   /* ★ القاضي: مقدَّم عليه مزوّد التدقيق (ديب سيك ثم غروك) على كل مزوّد قرأ الصورة، والمزوّد القارئ في آخر الطابور */
   async function askText(prompt, validate, say, needWeb, avoidPid) {
@@ -1474,7 +1497,12 @@ Output ONLY JSON:
       return v;
     };
     const order = all.slice().sort((a, b) => rank(b) - rank(a) || b.score - a.score);
-    return loop(order, (ent, m) => AIHub.call(ent, m, (needWeb && m.grounded ? '' : NO_WEB) + prompt, false, !needWeb), validate, say, 180000);
+    const ctl = new AbortController();
+    const relay = () => ctl.abort();
+    if (st.cancel) st.cancel.signal.addEventListener('abort', relay);
+    try {
+      return await loop(order, (ent, m) => AIHub.call(ent, m, (needWeb && m.grounded ? '' : NO_WEB) + prompt, false, !needWeb, ctl.signal), validate, say, 75000, ctl);
+    } finally { if (st.cancel) st.cancel.signal.removeEventListener('abort', relay); }
   }
 
   /* ───────────────────────── الافتتاح والتصغير والإغلاق ───────────────────────── */

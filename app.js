@@ -873,6 +873,16 @@ const Sync = {
     if (ac !== bc) return ac > bc;
     return String(a.cartId || '').localeCompare(String(b.cartId || '')) > 0;
   },
+  /* العدد المجرود مقدّس: صفّ غير معدود لا يمحو عدداً محفوظاً إلا إذا كان تفريغاً متعمّداً أحدث من نفس الجهاز */
+  stocktakeLinePreferred(a, b) {
+    const ac = !!(a.counted && a.actualQty != null), bc = !!(b.counted && b.actualQty != null);
+    if (ac === bc) return this.stocktakeLineNewer(a, b);
+    const counted = ac ? a : b, empty = ac ? b : a;
+    const deliberateClear = +empty.countedAt > +counted.countedAt
+      && !!empty.countedByDevice && empty.countedByDevice === counted.countedByDevice
+      && !!empty.countRevision && empty.countRevision !== counted.countRevision;
+    return ac ? !deliberateClear : deliberateClear;
+  },
   normalizeStocktake(doc) {
     if (!doc || typeof doc !== 'object') return doc;
     doc.carts = doc.carts && typeof doc.carts === 'object' && !Array.isArray(doc.carts) ? doc.carts : {};
@@ -885,7 +895,7 @@ const Sync = {
       const key = `${line.cartId}|${line.productId}`;
       if (doc.carts[line.cartId]?.deletedAt || +doc.removedLines[key] > this.stocktakeLineTime(line)) return;
       const previous = lines.get(key);
-      if (!previous || this.stocktakeLineNewer(line, previous)) lines.set(key, line);
+      if (!previous || this.stocktakeLinePreferred(line, previous)) lines.set(key, line);
     });
     const all = [...lines.values()], groups = new Map();
     all.forEach(line => {
@@ -971,7 +981,7 @@ const Sync = {
       if (+merged.removedLines[key] > this.stocktakeLineTime(line)) return;
       const previous = lines.get(key);
       if (!previous) { lines.set(key, line); return; }
-      const chosen = this.stocktakeLineNewer(line, previous) ? line : previous;
+      const chosen = this.stocktakeLinePreferred(line, previous) ? line : previous;
       const older = chosen === line ? previous : line;
       const combined = { ...older, ...chosen };
       if (older.counted && older.actualQty != null && !chosen.counted && !+chosen.countedAt) {

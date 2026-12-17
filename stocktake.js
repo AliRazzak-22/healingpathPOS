@@ -52,13 +52,21 @@ window.Stocktake = (() => {
     if (owner != null) return lines.find(l => lineCartId(l) === String(owner));
     return lines.find(l => l.counted && l.actualQty != null) || lines[0];
   };
+  const deviceNow = () => String(typeof DEVICE_ID !== 'undefined' && DEVICE_ID || '');
+  const countedByOtherDevice = (doc, line) => {
+    if (!line || !line.counted || line.actualQty == null) return null;
+    const owner = String(line.countedByDevice || '');
+    if (!owner || owner === deviceNow() || owner === lineCartId(line)) return null;
+    return line;
+  };
   const lockedBy = (doc, line) => {
     if (!line) return null;
     return linesOf(doc, line.productId).find(other => other !== line
-      && lineCartId(other) !== lineCartId(line) && other.counted && other.actualQty != null) || null;
+      && lineCartId(other) !== lineCartId(line) && other.counted && other.actualQty != null)
+      || countedByOtherDevice(doc, line);
   };
   const countedElsewhere = (doc, productId) => linesOf(doc, productId).find(line =>
-    lineCartId(line) !== cartId() && line.counted && line.actualQty != null) || null;
+    (lineCartId(line) !== cartId() || countedByOtherDevice(doc, line)) && line.counted && line.actualQty != null) || null;
   const cartOwnedByOther = doc => {
     const cart = (doc.carts || {})[cartId()], acc = me();
     return !!(cart && cart.userId && acc && acc.id && cart.userId !== acc.id);
@@ -573,7 +581,7 @@ window.Stocktake = (() => {
       if (counted) system.title = `بداية العد: ${fmt(line.systemAtCount)} ${smallUnitName(p)}`;
     }
     const status = row.querySelector('[data-st-status]');
-    if (status) status.textContent = locked ? 'مقفلة من سلة أخرى'
+    if (status) status.textContent = locked ? (foreign ? 'مقفلة من سلة أخرى' : 'مقفلة — جُرِدت من جهاز آخر')
       : foreign ? (counted ? 'معدود — للعرض فقط' : 'لم يُجرد — للعرض فقط')
         : counted ? (doc.status === 'closed' ? 'مكتمل' : 'محفوظ في المسودة') : 'لم يُجرد';
     const purchase = row.querySelector('[data-st-purchase]');
@@ -791,7 +799,7 @@ window.Stocktake = (() => {
     line.actualQty = qty(value);
     line.countedById = acc && acc.id || '';
     line.countedByName = acc && acc.name || cartName();
-    line.countedByDevice = lineCartId(line);
+    line.countedByDevice = deviceNow() || lineCartId(line);
     line.updatedAt = Date.now();
     resetMovementBase(line);
     return true;
@@ -809,6 +817,9 @@ window.Stocktake = (() => {
     if (cleanQty(input.value) === '') {
       line.actualQty = null;
       line.counted = false;
+      line.countedAt = Date.now();
+      line.countRevision = uid();
+      line.countedByDevice = deviceNow() || lineCartId(line);
       line.updatedAt = Date.now();
     } else if (!markCounted(doc, p, line, input.value)) {
       return false;
