@@ -933,7 +933,12 @@ const Sync = {
       if (+doc.removedLines[key] <= this.stocktakeLineTime(line)) delete doc.removedLines[key];
     });
     doc.lines = all;
-    return doc;
+    const strip = v => {
+      if (Array.isArray(v)) { v.forEach(strip); return v; }
+      if (v && typeof v === 'object') for (const k of Object.keys(v)) { if (v[k] === undefined) delete v[k]; else strip(v[k]); }
+      return v;
+    };
+    return strip(doc);
   },
   applyStocktakeState(next) {
     if (!next) return;
@@ -966,7 +971,7 @@ const Sync = {
         ? (+lc.updatedAt || 0) >= (+rc.updatedAt || 0) ? { ...rc, ...lc } : { ...lc, ...rc }
         : lc || rc;
       const deleted = (+lc?.deletedAt || 0) >= (+rc?.deletedAt || 0) ? lc : rc;
-      if (deleted?.deletedAt) Object.assign(merged.carts[id], { deletedAt: deleted.deletedAt, deletedBy: deleted.deletedBy });
+      if (deleted?.deletedAt) Object.assign(merged.carts[id], { deletedAt: deleted.deletedAt, deletedBy: deleted.deletedBy || merged.carts[id].deletedBy || '' });
     });
     merged.removedLines = {};
     const removedKeys = new Set([...Object.keys(local.removedLines || {}), ...Object.keys(remote.removedLines || {})]);
@@ -1086,16 +1091,19 @@ const Sync = {
       const ref = this.db.ref(this.path(entry.store, entry.docId));
       const doc = this.cloudDoc(entry.store, entry.data);
       if (entry.store === 'scanAliases' && typeof ref.transaction === 'function') {
-        await ref.transaction(current => {
+        const result = await ref.transaction(current => {
           if (current && !this.scanAliasNewer(doc, current)) return current;
           return doc;
         });
+        if (result && result.committed === false) throw new Error('sync aborted: ' + entry.store);
       } else if (entry.store === 'products' && typeof ref.transaction === 'function') {
         const result = await ref.transaction(current => this.mergeProductDocs(current, doc));
+        if (result && result.committed === false) throw new Error('sync aborted: ' + entry.store);
         const cloud = this.hydrate('products', this.txValue(result));
         await this.applyProductState(cloud);
       } else if (entry.store === 'stocktakes' && typeof ref.transaction === 'function') {
         const result = await ref.transaction(current => this.mergeStocktakeDocs(current, doc));
+        if (result && result.committed === false) throw new Error('sync aborted: ' + entry.store);
         const cloud = this.hydrate('stocktakes', this.txValue(result));
         const local = await DB.get('stocktakes', entry.docId);
         const merged = this.mergeStocktakeDocs(local || cloud, cloud);
@@ -1104,6 +1112,7 @@ const Sync = {
         this._dirty();
       } else if (entry.store === 'suppliers' && typeof ref.transaction === 'function') {
         const result = await ref.transaction(current => this.mergeSupplierDocs(this.hydrate('suppliers', current), doc));
+        if (result && result.committed === false) throw new Error('sync aborted: ' + entry.store);
         const cloud = this.hydrate('suppliers', this.txValue(result));
         const local = await DB.get('suppliers', entry.docId);
         const merged = this.mergeSupplierDocs(local || cloud, cloud);
@@ -1113,11 +1122,15 @@ const Sync = {
         this._dirty();
       } else if (entry.store === 'purchases' && typeof ref.transaction === 'function') {
         const result = await ref.transaction(current => this.mergePurchaseWrite(entry.base, doc, current));
+        if (result && result.committed === false) throw new Error('sync aborted: ' + entry.store);
         await this.applyPurchaseMerge(entry);
       } else await ref.set(doc);
       const cur = await DB.get('outbox', entry.id);
       if (cur && cur.ts === entry.ts && cur.n === entry.n) await DB.del('outbox', entry.id);
-    } catch (e) { console.warn('push failed (kept in outbox):', entry.store, e); }
+    } catch (e) {
+      console.warn('push failed (kept in outbox):', entry.store, e);
+      if (this.ready) setTimeout(() => this.flush(), 8000);
+    }
   },
   async flush() {
     if (!this.ready) return;

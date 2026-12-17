@@ -53,20 +53,14 @@ window.Stocktake = (() => {
     return lines.find(l => l.counted && l.actualQty != null) || lines[0];
   };
   const deviceNow = () => String(typeof DEVICE_ID !== 'undefined' && DEVICE_ID || '');
-  const countedByOtherDevice = (doc, line) => {
-    if (!line || !line.counted || line.actualQty == null) return null;
-    const owner = String(line.countedByDevice || '');
-    if (!owner || owner === deviceNow() || owner === lineCartId(line)) return null;
-    return line;
-  };
+  /* القفل بين السلال فقط: صفّ سلتنا يبقى قابلاً للتحرير ومحسوباً في الإجماليات مهما كان الجهاز الذي عدّه */
   const lockedBy = (doc, line) => {
     if (!line) return null;
     return linesOf(doc, line.productId).find(other => other !== line
-      && lineCartId(other) !== lineCartId(line) && other.counted && other.actualQty != null)
-      || countedByOtherDevice(doc, line);
+      && lineCartId(other) !== lineCartId(line) && other.counted && other.actualQty != null) || null;
   };
   const countedElsewhere = (doc, productId) => linesOf(doc, productId).find(line =>
-    (lineCartId(line) !== cartId() || countedByOtherDevice(doc, line)) && line.counted && line.actualQty != null) || null;
+    lineCartId(line) !== cartId() && line.counted && line.actualQty != null) || null;
   const cartOwnedByOther = doc => {
     const cart = (doc.carts || {})[cartId()], acc = me();
     return !!(cart && cart.userId && acc && acc.id && cart.userId !== acc.id);
@@ -581,7 +575,7 @@ window.Stocktake = (() => {
       if (counted) system.title = `بداية العد: ${fmt(line.systemAtCount)} ${smallUnitName(p)}`;
     }
     const status = row.querySelector('[data-st-status]');
-    if (status) status.textContent = locked ? (foreign ? 'مقفلة من سلة أخرى' : 'مقفلة — جُرِدت من جهاز آخر')
+    if (status) status.textContent = locked ? 'مقفلة — جُرِدت من سلة أخرى'
       : foreign ? (counted ? 'معدود — للعرض فقط' : 'لم يُجرد — للعرض فقط')
         : counted ? (doc.status === 'closed' ? 'مكتمل' : 'محفوظ في المسودة') : 'لم يُجرد';
     const purchase = row.querySelector('[data-st-purchase]');
@@ -1145,7 +1139,7 @@ window.Stocktake = (() => {
     requestAnimationFrame(() => {
       const row = tab.el.querySelector(`[data-st-row="${CSS.escape(productId)}"][data-st-cart="${CSS.escape(cartId())}"]`);
       const input = row && row.querySelector('[data-st-actual]');
-      if (row && row.dataset.stLocked) return toast('تم جرد المادة من جهاز آخر', 'r');
+      if (row && row.dataset.stLocked) return toast('تم جرد المادة من سلة أخرى', 'r');
       if (!input || input.disabled) return;
       row.scrollIntoView({ block: 'center', behavior: 'smooth' });
       input.focus(); input.select();
