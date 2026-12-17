@@ -30,7 +30,16 @@ window.Stocktake = (() => {
     }
     return v;
   };
-  const cartId = () => String(typeof DEVICE_ID !== 'undefined' && DEVICE_ID || me() && me().id || 'device');
+  const cartId = () => {
+    const acc = me();
+    const device = String(typeof DEVICE_ID !== 'undefined' && DEVICE_ID || acc && acc.id || 'device');
+    if (acc && acc.id) {
+      const doc = (state.stocktakes || []).find(d => d && d.type === 'annual' && d.status === 'draft' && +d.year === yearNow());
+      const owned = doc && Object.values(doc.carts || {}).find(c => c && c.userId === acc.id && !c.deletedAt && !c.migratedTo);
+      if (owned) return String(owned.id);
+    }
+    return device;
+  };
   const cartName = () => String(me() && me().name || '').trim() || `جهاز ${cartId().slice(-4)}`;
   const lineCartId = line => String(line && line.cartId || 'legacy');
   const lineTime = line => Math.max(+line.updatedAt || 0, +line.countedAt || 0, +line.appliedAt || 0);
@@ -123,7 +132,7 @@ window.Stocktake = (() => {
     const previous = doc.carts[id] || {};
     if (previous.userId && acc && acc.id && previous.userId !== acc.id) return;
     const userId = acc && acc.id || previous.userId || '';
-    const name = cartName();
+    const name = previous.pharmacistKey ? (previous.name || cartName()) : cartName();
     const changed = !previous.id || previous.deviceId !== id || previous.userId !== userId || previous.name !== name;
     const next = { ...previous, id, deviceId: id, userId, name, updatedAt: changed ? Date.now() : previous.updatedAt || 0 };
     if (JSON.stringify(previous) !== JSON.stringify(next)) doc.carts[id] = next;
