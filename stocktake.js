@@ -145,6 +145,7 @@ window.Stocktake = (() => {
       id: uid(), type: 'annual', year, status: 'draft', lines: [], carts: {}, removedLines: {}, selectionMode: 'selected', version: 2,
       note: '', createdAt: Date.now(), createdBy: acc && acc.name || '', createdByDevice: cartId(),
       savedAt: 0, savedBy: '', closedAt: 0, closedBy: '',
+      reportOpening: window.StocktakeReport.captureOpening(state),
     };
     ensureCart(doc);
     return doc;
@@ -1258,6 +1259,7 @@ window.Stocktake = (() => {
       h('div', { class: 'spacer' }),
       h('span', { class: `badge ${closed ? 'n' : 'g'}` }, closed ? 'جرد منتهٍ' : 'مسودة جارية'),
       saveBtn, finishBtn, yearSelect,
+      h('button', { class: 'btn n', 'data-st-report': '', onclick: async () => { await flush(tab); window.StocktakeReport.open(); } }, h('span', { html: icon('report') }), 'تقرير الجرد'),
       h('button', { class: 'btn n', onclick: () => showHistory(tab) }, h('span', { html: icon('history') }), 'السجل'),
       closed ? h('button', { class: 'btn b', onclick: () => startNew(tab) }, h('span', { html: icon('plus') }), 'جرد جديد') : null));
 
@@ -1695,6 +1697,7 @@ window.Stocktake = (() => {
       fresh.closedAt = Date.now();
       fresh.closedBy = me() && me().name || '';
       fresh.finalSummary = finalSum;
+      fresh.reportSource = window.StocktakeReport.capture(fresh, state, fresh.closedAt);
       fresh.updatedAt = Date.now();
       await save('stocktakes', fresh);
       paint(tab);

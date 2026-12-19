@@ -1233,7 +1233,7 @@ Output ONLY JSON:
         let B = null, warnB = '';
         if (st.opts.double) {
           prog(`قراءة ثانية مستقلة (${A.provider === 'gemini' ? 'بمزوّد مختلف' : 'بنموذج مختلف'})…`);
-          try { B = await askVision(READ_PROMPT, p.dataUrl, validItems, s => prog('قراءة ثانية: ' + s), '', A.provider, 60000); }
+          try { B = await askVision(READ_PROMPT, p.dataUrl, validItems, s => prog('قراءة ثانية: ' + s), '', A.provider, 120000); }
           catch (e) { warnB = e.cancelled ? '' : 'تعذّرت القراءة الثانية: ' + (e.message || e); }
         }
         let items;
@@ -1480,7 +1480,7 @@ Output ONLY JSON:
     const relay = () => ctl.abort();
     if (st.cancel) st.cancel.signal.addEventListener('abort', relay);
     try {
-      return await loop(order, (ent, m) => visionFetch(ent, m, prompt, dataUrl, ctl.signal), validate, say, budgetMs || 150000, ctl);
+      return await loop(order, (ent, m) => visionFetch(ent, m, prompt, dataUrl, ctl.signal), validate, say, budgetMs || 240000, ctl);
     } finally { if (st.cancel) st.cancel.signal.removeEventListener('abort', relay); }
   }
   /* ★ القاضي: مقدَّم عليه مزوّد التدقيق (ديب سيك ثم غروك) على كل مزوّد قرأ الصورة، والمزوّد القارئ في آخر الطابور */
@@ -1501,7 +1501,7 @@ Output ONLY JSON:
     const relay = () => ctl.abort();
     if (st.cancel) st.cancel.signal.addEventListener('abort', relay);
     try {
-      return await loop(order, (ent, m) => AIHub.call(ent, m, (needWeb && m.grounded ? '' : NO_WEB) + prompt, false, !needWeb, ctl.signal), validate, say, 75000, ctl);
+      return await loop(order, (ent, m) => AIHub.call(ent, m, (needWeb && m.grounded ? '' : NO_WEB) + prompt, false, !needWeb, ctl.signal), validate, say, 180000, ctl);
     } finally { if (st.cancel) st.cancel.signal.removeEventListener('abort', relay); }
   }
 

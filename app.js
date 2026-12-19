@@ -1013,6 +1013,8 @@ const Sync = {
     merged.lines = [...lines.values()];
     const createdTimes = [+local.createdAt, +remote.createdAt].filter(value => value > 0);
     merged.createdAt = createdTimes.length ? Math.min(...createdTimes) : 0;
+    const opening = [local.reportOpening, remote.reportOpening].filter(Boolean).sort((a, b) => +a.capturedAt - +b.capturedAt)[0];
+    if (opening) merged.reportOpening = opening;
     merged.updatedAt = Math.max(+local.updatedAt || 0, +remote.updatedAt || 0);
     merged.version = Math.max(+local.version || 0, +remote.version || 0);
     const saved = (+local.savedAt || 0) >= (+remote.savedAt || 0) ? local : remote;
@@ -1024,6 +1026,9 @@ const Sync = {
       merged.closedAt = +closed.closedAt || 0;
       merged.closedBy = closed.closedBy || '';
       merged.finalSummary = closed.finalSummary || merged.finalSummary;
+      const source = [local, remote].find(doc => doc.status === 'closed' && +doc.closedAt === merged.closedAt && doc.reportSource);
+      if (source) merged.reportSource = source.reportSource;
+      else delete merged.reportSource;
     }
     return this.normalizeStocktake(merged);
   },
